@@ -187,3 +187,58 @@ panic 来自 `uefipil.cfg` 的 `[AUTO] ABL`——PIL 强制读取 UFS 上的 abl
 已将该行注释掉，并将 `ArmSmmuDetach` 的跳过流改为 BYPASS、UFS 的 `0x0E0/0x4E0`
 并入同一次调用。目标是让固件跳过 PIL 的存储访问，直接进入 UniXNU 菜单，
 由 payload ramdisk 提供内核与 Data 卷（与 apollo 的 RamBlock 路线一致）。
+
+## 第四轮：UniXNU 固件集成与 `no boot entry found`
+
+### 已完成的集成
+
+参照 `uefi-alioth` / `uefi-apollo` / `uefi-umi` 的一致做法，把 UniXNU 的固件模块
+接进 `bitraPkg`：
+
+| 文件 | 改动 |
+|---|---|
+| `bitra.dsc` | `[PcdsFixedAtBuild]` 加 `PcdUniXNUDebugLevel=0x80000000`、`PcdUniXNUDeviceModel="bitra"`；`[Components]` 加 4 个模块；`[LibraryClasses]` 加 `UniXNULib`、`FdtLib` |
+| `bitra.fdf` | 显式 `INF` 列出 4 个模块（只写 DSC 时只有 2 个进 FV） |
+| `DeviceBuild.py` | `PackagesPath` 加 UniXNU 的 `package/` 与 `drivers/DarwinBoot` |
+
+进 FV 的模块（GUID 已确认）：`UniXNU`（9B665204）、`UniXNUDxe`（29B950CF）、
+`UniXNURamDiskDxe`（75CA63AD）、`DarwinBoot`（1B64AF87）。
+
+未集成 `AdvancedLogDxe`：需要 AdvLoggerPkg 的 6 个库实例，`bitra.dsc` 没有，
+EDK II 报 `error 4000: Instance of library class [AdvancedLoggerAccessLib] is not found`。
+
+### 真机结果：UniXNU 菜单出现，但 `no boot entry found`
+
+`package/UniXNUPkg/Library/UniXNULib/Config.c:1590`：
+
+```c
+if (AddFallbackLoaders (Config, ImageHandle) == 0) {
+  AsciiStrCpyS (Config->Notice, sizeof (Config->Notice), "no boot entry found");
+```
+
+含义：**配置文件 `\EFI\UniXNU\unixnu.toml` 没有被读到**，退回了内置配置，
+而内置配置只有动作项、没有 boot 条目。payload 卷内确认存在该文件
+（`mdir` 列出 `/EFI/UniXNU/unixnu.toml`、`/EFI/UniXNU/Payloads/kernel.macho`、
+`kernel.macho.adt`）。
+
+### 根因：entry argument HOB 无人创建
+
+`UniXNURamDiskDxe.c:226` 从 HOB 读取 bootloader 传入的 x0（设备树指针）：
+
+```c
+STATIC CONST EFI_GUID mEntryArgHobGuid = {
+  0xDAEE82E6, 0x8090, 0x4E72, { 0xBF, 0xB9, 0x78, 0xC1, 0x3C, 0xD4, 0xE3, 0x59 }
+};
+// Mu-Silicium SEC stores the incoming x0 value in this HOB as a UINT64.
+```
+
+在 `uefi-bitra-latest` 全树（含 `Silicon/`、`Common/Mu`、`Platforms/`）搜索该 GUID
+**无任何匹配**，即当前固件的 SEC 不创建它。没有 HOB 就没有 payload 块设备，
+UniXNU 就读不到配置。
+
+`uefi-alioth` 有 `shengPkg/Drivers/ShengBootMemoryDxe`，是这个环节的板级替代实现。
+
+### 待选方案
+
+1. 查最新版 SEC 是否仍以其他 GUID/方式传 x0，改 `UniXNURamDiskDxe` 的 GUID
+2. 从 `uefi-alioth` 移植 `ShengBootMemoryDxe`（板级驱动，发布 payload 块设备）
