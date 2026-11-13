@@ -1,16 +1,69 @@
+// SPDX-License-Identifier: BSD-3-Clause
+// realme GT Neo2 (bitra, RMX3370), Qualcomm SM8250-AC.
+//
+// Board wiring for the UniXNU port. Register bases come from the board's own DTBs:
+//   - Mu-Silicium v3.7 Resources/DTBs/bitra.dts and Platforms/Realme/bitraPkg/Library/MemoryMapLib
+//   - realme official kernel, arch/arm64/boot/dts/vendor/21619/ (oplus,dtsi_no = 21619)
+//
+// Memory and reserved regions: the stock Android "memory" node does not decode as a valid
+// 2-cell/2-cell range, so the DRAM size below is the one the firmware memory map implies and is
+// marked REQUIRED until it is read back from the device. See docs/RECON.md §7.
+
 /dts-v1/;
-/include/ "sm8550.dtsi"
+/include/ "sm8250.dtsi"
 
 / {
-    model = "REQUIRED_BOARD_MODEL";
-    compatible = "vendor,REQUIRED_BOARD", "qcom,sm8550";
+    model = "realme GT Neo2";
+    compatible = "realme,bitra", "qcom,sm8250";
 
-    // Replace address and size from the board memory map.
-    memory@0 {
+    // REQUIRED: retail variant DRAM. Mu-Silicium's memory map reserves regions up to
+    // 0x9FFFF000 and the board's mem-offline node advertises 4/6/12 GiB granularity, so the
+    // 8 GiB variant (0x80000000 + 0x200000000) is the working assumption, not a measurement.
+    memory@80000000 {
         device_type = "memory";
-        reg = <0 0 0 0>;
+        reg = <0 0x80000000 0x2 0x00000000>;
+    };
+
+    reserved-memory {
+        #address-cells = <2>;
+        #size-cells = <2>;
+        ranges;
+
+        // The phone keeps the panel powered while the firmware and the payload hand over.
+        // Size from the vendor tree (cont_splash_region@9c000000, 0x2300000); Mu-Silicium's
+        // memory map reserves a larger 0x2400000 window for the display.
+        splash_region: splash_region@9c000000 {
+            reg = <0 0x9c000000 0 0x2300000>;
+            label = "cont_splash_region";
+        };
     };
 };
 
-// Set CPU status, reserved memory, peripheral wiring, and firmware inputs
-// from this board's hardware documentation.
+// The SM8250-AC SoC part has 4x Cortex-A55 and 3x Cortex-A77 plus one A77 prime, which is the
+// topology sm8250.dtsi already describes. All eight CPUs are enabled for this board.
+&cpu0 { status = "okay"; };
+&cpu1 { status = "okay"; };
+&cpu2 { status = "okay"; };
+&cpu3 { status = "okay"; };
+&cpu4 { status = "okay"; };
+&cpu5 { status = "okay"; };
+&cpu6 { status = "okay"; };
+&cpu7 { status = "okay"; };
+
+/* Cluster topology, only valid together with native-smp-type-clusters.patch: without it the
+ * topology parser maps a P core to cluster index 1 while MAX_CPU_CLUSTERS is 1 and writes past
+ * the end of cluster_phys_to_logical on the stack. The two must be enabled as one change. */
+&cpu0 { unixnu,cluster-type = "E"; };
+&cpu1 { unixnu,cluster-type = "E"; };
+&cpu2 { unixnu,cluster-type = "E"; };
+&cpu3 { unixnu,cluster-type = "E"; };
+&cpu4 { unixnu,cluster-type = "P"; };
+&cpu5 { unixnu,cluster-type = "P"; };
+&cpu6 { unixnu,cluster-type = "P"; };
+&cpu7 { unixnu,cluster-type = "P"; };
+
+// Storage: the same UFS host controller and PHY as every other SM8250 board
+// (ufshc@1d84000, phy@1d87000). Enabled so the ShengUfs component can probe once it is
+// selected in board.toml [components].
+&ufs { status = "okay"; };
+&ufsphy { status = "okay"; };

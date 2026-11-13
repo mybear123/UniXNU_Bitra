@@ -1,6 +1,11 @@
+# Shared SM8250 / SM8250-AC (kona) support.
+#
+# Three candidate repositories exist. This one is chosen because it is the source the alioth
+# record pins and it carries the two native-smp patches the board DTS relies on
+# (unixnu,cluster-type). The others are not interchangeable: ht94911's carries only ArmCpu and
+# no XNU patches, Pistachio's leaves the 8-core MPIDR and cluster patches in device repos.
 [[source]]
-name = "sm8550"
+name = "sm8250"
 kind = "soc"
-git = "https://github.com/UniXNU/UniXNU-sm8550-common"
-# Replace with a reviewed 40-character commit from the selected SoC repository.
-commit = "REQUIRED_SOC_COMMIT"
+git = "https://github.com/FFT-infra/UniXNU-sm8250-common"
+commit = "a67a9bf33e44b29c275d13225633ec3475c38461"

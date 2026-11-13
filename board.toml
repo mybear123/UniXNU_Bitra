@@ -1,78 +1,125 @@
 schema_version = 2
 
 [board]
-example = true
-name = "example"
-soc = "SM8550"
-soc_source = "sm8550"
-os_profile = "ipados-17.7.11-21H461"
-description = "Hardware values required"
-kit = "example"
+name = "bitra"
+soc = "SM8250"
+soc_source = "sm8250"
+os_profile = "ios-16.5-20F66"
+description = "realme GT Neo2 (bitra, RMX3370, SM8250-AC / Snapdragon 870)"
+kit = "bitra"
 
 [components]
-include = ["ArmDTPlatform", "ArmCpu", "SoftwareAES", "XnuPrelink", "DarwinBoot"]
+# Bring-up set only: device tree platform expert, GICv3 + architectural timer, software AES,
+# the prelink tool and the Darwin loader. Storage, GPU, Wi-Fi, audio and power are added when
+# their drivers have inputs from this board (docs/RECON.md §7).
+include = ["ArmDTPlatform", "ArmCpu", "SoftwareAES", "XnuPrelink", "DarwinBoot", "RamBlock", "AppleKeyStoreState", "GopFramebuffer"]
+
+[ipsw]
+# The archive this port is built against. Verified locally on 2026-11-13:
+#   sha256 c1091c401f67e3aa7cdfeb2cc19e6c79be3c957aae4e097a019e9ccea07d52f2, 6165698198 bytes,
+#   BuildManifest ProductVersion 16.5 / ProductBuildVersion 20F66,
+#   Erase identity d22ap / ApChipID 0x8015 / ApBoardID 0x06.
+url = "https://updates.cdn-apple.com/2023SpringFCS/fullrestores/032-85130/6AB0D10A-8AF9-4F6C-8CF5-A1B315CABE88/iPhone10,3,iPhone10,6_16.5_20F66_Restore.ipsw"
+product = "iPhone10,3"
+version = "16.5"
+build = "20F66"
+device_class = "d22ap"
+chip_id = 0x8015
+board_id = 0x06
+fetch = ["KernelCache", "DeviceTree", "StaticTrustCache", "Cryptex1,SystemTrustCache"]
+
+[ipsw.sha256]
+# Hashed out of the local archive; both values equal the pins in UniXNU-apollo's
+# os-profiles/ios-16.5-20F66/profile.toml, so this is the image that profile was built against.
+"096-04088-077.dmg" = "64354ba3475d3c34d6fc531f75585a7b24af0fdb7a3a8a2bdf95c7f351a3f290"
+"096-04666-078.dmg" = "2279bf443856fcb6a3f00b1fa06a32ba02a66fdf6ab6b12019462c7498aafdd3"
+"DeviceTree.d22ap.im4p" = "51e7e42b74fb5e4cf5c7c1eed30b3d79ec829edfe8c0884c2e7839ddf62a4853"
+
+[userdata]
+# REQUIRED: the retail userdata geometry, read from the device's own GPT
+# (`sgdisk --print /dev/block/sda` on rooted Android). Zero until measured; `unixnu userdata`
+# refuses to produce an image without it.
+first_lba = 0x0
+last_lba = 0x0
+lba_bytes = 4096
+windows = [
+  { name = "OS", component = "OS" },
+  { name = "SystemOS", component = "Cryptex1,SystemOS", optional = true },
+]
 
 [kernel]
-defconfig = "example_defconfig"
-
-# The packaging script selects the defconfig of each OS profile from [package.defconfig].
-config_fragments = ["arch:configs/common.config", "soc:configs/sm8550.config", "os:configs/ipados.config"]
+defconfig = "bitra_defconfig"
+config_fragments = ["arch:configs/common.config", "soc:configs/sm8250.config", "os:configs/ios.config"]
 patch_series = ["arch:patches/xnu/series", "soc:patches/xnu/series", "os:patches/xnu/series", "device:patches/xnu/series"]
+# The ARM64 profile's archive plan plus the selected kernel-stage components. Arrays replace the
+# inherited list, so the arch plan is repeated here in its order.
+archives = [
+  "build-corecrypto-14.py",
+  "build-corecrypto-14.py --namespace",
+  "component:ArmDTPlatform",
+  "component:ArmCpu",
+  "component:SoftwareAES",
+  "build-software-aes-bindings.py",
+  "build-mockfs-fixture.py",
+  "build-libpthread-kernel.py",
+  "component:RamBlock",
+  "component:AppleKeyStoreState",
+]
 
 [device_tree]
-source = "device:dts/board.dts"
+source = "device:dts/bitra.dts"
 include_dirs = ["soc:dts"]
 
 [firmware]
-# Scripts that run before the firmware build, with UNIXNU_UEFI (the firmware checkout) and
-# UNIXNU_DEVICE (this repository) in the environment: fetch the official firmware archive, extract
-# the inputs, generate the package binaries, build the firmware device tree, check the memory map.
-# preflight = ["scripts/download-example-firmware.py", "scripts/extract-example-firmware.py --delete-archive", "scripts/check-example-firmware.py"]
-
-# The official fastboot archive the firmware inputs come from: downloaded with concurrent HTTP
-# ranges, streamed, only the named inputs retained, the archive itself deleted after extraction.
-# No extracted firmware lives in a repository.
-# ["firmware"."image"]
-# "url" = "https://cdn.example.com/vendor/device_images_1.0.0.tgz"
-# "sha256" = "0000000000000000000000000000000000000000000000000000000000000000"
-# "md5" = "00000000000000000000000000000000"
-# "bytes" = 0
-
-# Replace with this board's UEFI configuration and paths.
-config = "example"
-dsc = "Platforms/Vendor/examplePkg/example.dsc"
-fd = "Build/examplePkg/{target}_CLANGPDB/FV/SILICIUM_UEFI.fd"
-packages = ["{uefi}", "{tree}/package", "{tree}/drivers/DarwinBoot", "{edk2}"]
-
-[bootimg]
-# The device tree of the boot image, relative to the build tree; a firmware preflight
-# script builds it (docs/porting/packaging.md).
-# dtb = "build/example/example.dtb"
+# bitraPkg comes from Mu-Silicium v3.7 (tag 1a25cfd678d0061483b4cebd1b4339a01ce5cfe5), which is
+# the only published UEFI port for this board. The checkout named by {uefi} does not exist yet:
+# it is the fork that will carry bitraPkg plus UniXNU's DarwinBoot/ramdisk integration.
+config = "bitra"
+dsc = "Platforms/Realme/bitraPkg/bitra.dsc"
+fd = "Build/bitraPkg/{target}_CLANGPDB/FV/SILICIUM_UEFI.fd"
+# The five base patches build_uefi.py always applies, plus the GIC spurious-interrupt fix the
+# other SM8250 boards carry.
+patches = ["Resources/MuPatches/AsmMacroLib.patch", "Resources/MuPatches/Auth-Service.patch", "Resources/MuPatches/Boot-Manager.patch", "Resources/MuPatches/Timer.patch", "Resources/MuPatches/Usb-Bus.patch", "Resources/MuPatches/Gic-Spurious.patch"]
+packages = ["{uefi}", "{uefi}/Platforms/Realme", "{tree}/package", "{tree}/drivers/DarwinBoot", "{edk2}", "{uefi}/Common/Mu", "{uefi}/Common/Mu_OEM_Sample", "{uefi}/Silicon/Qualcomm", "{uefi}/Silicon/Silicium", "{uefi}/Silicium-ACPI", "{uefi}/Silicium-ACPI/Platforms/Realme", "{uefi}/Silicium-ACPI/Silicon/Qualcomm"]
 
 [firmware.defines]
-DEVICE_MODEL = "example"
+# bitra is SM8250-AC; Mu-Silicium's bitra.dsc selects SOC_TYPE 2 for that part.
+ENABLE_SECUREBOOT = "0"
+DEVICE_MODEL = "2"
+MEMORY_PROTECTION = "TRUE"
+SHIP_MODE = "FALSE"
+BUILDID_STRING = "bitra-unixnu"
+
+[bootimg]
+# Mu-Silicium's own boot shim values for bitra (Resources/Configs/bitra.toml, v3.7):
+# header_version 1, gzip kernel, DTB appended to the kernel.
+[bootimg.image]
+header_version = 1
+kernel_compression = "gzip"
+
+[firmware.defines.uefi_fd]
+# XBL loads the firmware volume into this window; both values are bitra's own.
+base = "0x9FC00000"
+size = "0x300000"
 
 [payload]
-volume = "EXAMPLE"
+volume = "BITRAESP"
 size_mib = 192
 loader = "firmware"
-title = "UniXNU"
-kernel_args = ["-v", "serial=3"]
+title = "iOS 16.5"
+# bitra's DRAM starts at 0x80000000; the size must match dts/bitra.dts and the retail variant.
+dram_size = "0x80000000"
+timeout = 3
+kernel_args = ["-v"]
+
+[payload.adt]
+# The Qualcomm SoC ID of SM8250 (356), from qcom,msm-id = <0x164 0x20001> in the board's DTB.
+chip_id = "164"
+# Requires the phone: --unique-chip-id or UNIXNU_UNIQUE_CHIP_ID at build time.
+unique_chip_id = "required"
 
 [package]
-# The UniXNU checkout, relative to this repository: scripts/package.sh reads it.
 unixnu = "../UniXNU"
 
 [package.defconfig]
-"ipados-17.7.11-21H461" = "example_defconfig"
-# A second OS profile of the same branch: only the values that differ, merged over the
-# board, with remove listing the dotted keys the board sets and this profile does not.
-# [os_overrides."ipados-26.5.2-23F84".kernel]
-# config_fragments = ["arch:configs/common.config", "os:configs/ipados.config"]
-# [os_overrides."ipados-26.5.2-23F84"]
-# remove = ["payload.root_policies"]
-
-[payload.adt]
-# Supply the board's identity seed through --unique-chip-id.
-chip_id = "207"
-unique_chip_id = "required"
+"ios-16.5-20F66" = "bitra_defconfig"

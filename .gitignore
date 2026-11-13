@@ -4,3 +4,7 @@
 __pycache__/
 *.pyc
 .DS_Store
+# Local OS profile links and per-machine overrides
+/os-profiles/*/local.toml
+*.orig
+*.rej
