@@ -289,3 +289,76 @@ payload 卷的 `unixnu.toml` 的 `[[kext]]` 条目。当前 payload 只有
 2. **trust cache**：payload 里没有 `kernel.macho.trustcache`，AMFI 会拒绝首个 exec。
 3. **Data 卷**：没有 `scratch-data.img`，即使内核起来也无根卷。
 4. **UFS**：真实根卷所在，仍未解决（见前四轮）。
+
+## 第六轮：Level 3 达成 —— 启动链路打通到内核跳转
+
+### 根因：内存映射 25 MiB 空洞
+
+`MemoryMapLib.c` 没有任何描述覆盖 `0x80B00000..0x82400000`（25 MiB）。
+`AllocatePages` 把未描述区当作可用内存，DarwinBoot 的内核缓冲区落在 `0x81350000`，
+落在空洞内。写入未映射页触发 ARM64 data abort；UEFI 无异常处理器，CPU 静默挂起。
+
+定位过程（每一步都在真机上验证）：
+
+| 观测 | 结论 |
+|---|---|
+| `FatRead` 只调用一次（`pos=0 size=262144`），无 `read done` | 单次调用内部挂起 |
+| `FatAccessCache` 被调用 576 次，`pageno` 恒为 0 | 每次处理同一页 |
+| 块设备直读 256 KiB 成功（`first=eb58`） | 块层正常 |
+| `Open` + `GetInfo` 成功 | FAT 目录正常 |
+| 簇链 37..34208 全部连续，0 断点 | 不是簇链问题 |
+| 缓冲区地址 `0x81350000` | **落在 MemoryMapLib 的空洞内** |
+
+### 修复
+
+```c
+{"QTEE", 0x80B00000, 0x01900000, AddMem, MEM_RES, UNCACHEABLE, Reserv, UNCACHED_UNBUFFERED_XN},
+```
+
+依据：
+
+- `alioth`（Redmi K40，SM8250）的表里有这一项
+- `pipa`（Xiaomi Pad 6，SM8250）曾缺失该项而无法启动；Mu-Silicium 维护者
+  Robotix22 在 issue #2145（2026-09-10）给出修正表后，用户于 2026-09-11 确认可用
+- 基址与大小恰好填满 bitra 的空洞
+
+### 结果
+
+真机日志顺序：
+
+```
+DARWINBOOT: inputs accepted
+DARWINBOOT: kernel.macho size 17495624, allocating pages
+DARWINBOOT: pages Success at 0x...
+DARWINBOOT: read at 0 of 17495624
+ ... 读取完整通过 ...
+DARWINBOOT: parsing kernel
+DARWINBOOT: parse Success
+DARWINBOOT: window 10000000 excluded=1
+DARWINBOOT: placed Success at 0x...
+DARWINBOOT: ARM64 va=... pa=... args=... entry=... owned=...
+绿条（DarwinEnter 的前 1/16 帧缓冲涂绿）
+```
+
+`ExitBootServices` 成功，CPU 已跳入 XNU 入口。
+
+### 当前阻塞
+
+XNU 自身无输出。原因是内核以 `--skip-prelink` 构建，不含任何 prelinked kext；
+平台专家、控制台、存储、AMFI、APFS 都在 prelinked kext 里。这是预期行为。
+
+### 同时修正
+
+`PcdDebugPrintErrorLevel` 由 `0x00000000` 改为 `0x00000006`（ERROR|WARN）：
+`UniXNURamDiskDxe` 通过 `DEBUG(DEBUG_ERROR)` 报告已发布的块设备范围与状态，
+设为 0 时这些信息完全不可见。
+
+### 与小米系 SM8250 设备的内存表差异（bitra 特有，不可照抄）
+
+| 区域 | alioth / pipa | bitra |
+|---|---|---|
+| GPU PRR `0x80880000+0x10000` | 有 | 与 XBL Log Buffer `0x80884000+0x10000` 重叠，不能同时声明 |
+| QTEE `0x80B00000+0x1900000` | 有 | **已补上** |
+| TZApps | `0x82400000+0x3A00000` | `0x82400000+0xB400000` |
+| PIL Reserved | `0x86200000+0xC500000` | `0x8DA00000+0xAD00000` |
+| ADSP RPC `0x92700000+0x800000` | 有 | 落在 bitra 的 PIL Reserved 内部，**不能加** |
