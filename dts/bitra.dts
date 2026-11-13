@@ -16,12 +16,11 @@
     model = "realme GT Neo2";
     compatible = "realme,bitra", "qcom,sm8250";
 
-    // REQUIRED: retail variant DRAM. Mu-Silicium's memory map reserves regions up to
-    // 0x9FFFF000 and the board's mem-offline node advertises 4/6/12 GiB granularity, so the
-    // 8 GiB variant (0x80000000 + 0x200000000) is the working assumption, not a measurement.
+    // Measured: /proc/meminfo on the device reports MemTotal 11790156 kB (11.24 GiB) plus a
+    // 4 GiB zram swap, which is the 12 GiB retail variant (0x80000000 + 0x300000000).
     memory@80000000 {
         device_type = "memory";
-        reg = <0 0x80000000 0x2 0x00000000>;
+        reg = <0 0x80000000 0x3 0x00000000>;
     };
 
     reserved-memory {
@@ -31,7 +30,8 @@
 
         // The phone keeps the panel powered while the firmware and the payload hand over.
         // Size from the vendor tree (cont_splash_region@9c000000, 0x2300000); Mu-Silicium's
-        // memory map reserves a larger 0x2400000 window for the display.
+        // memory map reserves a larger 0x2400000 window for the display. Both agree on the base,
+        // which the board's own firmware config also uses (fd_base 0x9FC00000 above it).
         splash_region: splash_region@9c000000 {
             reg = <0 0x9c000000 0 0x2300000>;
             label = "cont_splash_region";

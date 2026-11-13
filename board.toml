@@ -36,11 +36,11 @@ fetch = ["KernelCache", "DeviceTree", "StaticTrustCache", "Cryptex1,SystemTrustC
 "DeviceTree.d22ap.im4p" = "51e7e42b74fb5e4cf5c7c1eed30b3d79ec829edfe8c0884c2e7839ddf62a4853"
 
 [userdata]
-# REQUIRED: the retail userdata geometry, read from the device's own GPT
-# (`sgdisk --print /dev/block/sda` on rooted Android). Zero until measured; `unixnu userdata`
-# refuses to produce an image without it.
-first_lba = 0x0
-last_lba = 0x0
+# Measured on the device (RMX3370, RMX3370_11_A.03) with `sgdisk --print /dev/block/sda`
+# on 2026-11-13. sda is 62056448 sectors of 4096 bytes; GPT entry 11 "userdata" runs
+# sector 2683400..62056442 (226.5 GiB). First usable sector is 6, last usable 62056442.
+first_lba = 0x28f208
+last_lba = 0x3b2e7fa
 lba_bytes = 4096
 windows = [
   { name = "OS", component = "OS" },
@@ -50,7 +50,10 @@ windows = [
 [kernel]
 defconfig = "bitra_defconfig"
 config_fragments = ["arch:configs/common.config", "soc:configs/sm8250.config", "os:configs/ios.config"]
-patch_series = ["arch:patches/xnu/series", "soc:patches/xnu/series", "os:patches/xnu/series", "device:patches/xnu/series"]
+# No arch: series here: the iOS 16.5 profile's own series already names the arch patches it
+# keeps, one by one (arch:../../../patches/xnu/<name>.patch). Listing arch:patches/xnu/series
+# as well applies the same patch twice and the resolver rejects it.
+patch_series = ["soc:patches/xnu/series", "os:patches/xnu/series", "device:patches/xnu/series"]
 # The ARM64 profile's archive plan plus the selected kernel-stage components. Arrays replace the
 # inherited list, so the arch plan is repeated here in its order.
 archives = [
@@ -108,7 +111,7 @@ size_mib = 192
 loader = "firmware"
 title = "iOS 16.5"
 # bitra's DRAM starts at 0x80000000; the size must match dts/bitra.dts and the retail variant.
-dram_size = "0x80000000"
+dram_size = "0x300000000"
 timeout = 3
 kernel_args = ["-v"]
 
