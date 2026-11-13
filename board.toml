@@ -144,7 +144,15 @@ kernel_args = ["-v"]
 # runs with the MMU off and a magenta one just before the MMU is enabled, so a screen that
 # keeps only the green band tells us the branch never reached the kernel at all.
 # See docs/guide/debugging.md "Green bar at handoff".
-panic_screen = true
+# Measured 2026-11-14: green + blue + magenta, so the entry code runs with the MMU off and
+# reaches the point before the MMU is enabled, then nothing. The probe's stage 3 waits this
+# many seconds after the MMU is on and resets with PSCI SYSTEM_RESET: a reboot after that
+# delay proves the MMU enable completed and moves the fault further in.
+#
+# panic_screen is off: the screen needs 0xa2f bytes of __TEXT padding and only 0xa00 remain
+# ("the padding ends at 0xfffffff0073faff0"), so the emitter refuses it. The reset delay is
+# the signal here and does not need the screen.
+entry_probe_reset_delay = 6
 
 [payload.adt]
 # The Qualcomm SoC ID of SM8250 (356), from qcom,msm-id = <0x164 0x20001> in the board's DTB.
