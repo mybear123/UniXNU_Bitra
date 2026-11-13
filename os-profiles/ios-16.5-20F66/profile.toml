@@ -34,7 +34,13 @@ fetch = ["KernelCache", "DeviceTree", "StaticTrustCache", "Cryptex1,SystemTrustC
 "096-04666-078.dmg" = "2279bf443856fcb6a3f00b1fa06a32ba02a66fdf6ab6b12019462c7498aafdd3"
 
 [kernel.prelink]
-tool = "kits/XnuPrelink/emit_prelink.py"
+# The shared emitter refuses this kernelcache: it decodes one inline double constant
+# block in com.apple.kec.Libm __TEXT_EXEC as instructions and stops on the first
+# PC-relative word in it (0xfffffff005b8e1cc). This profile's wrapper extends
+# MATH_LITERAL_POOLS with that block, bounded by the RET at +0x1050 and the prologue
+# at +0x1520 the way the shared entries are. It lives in this repository's scripts/, which the
+# package step copies to <tree>/scripts/, so the wrapper is at a stable tree path.
+tool = "scripts/prelink-libm-pools.py"
 # xnu-8796 links no .noctf variant; the raw linked kernel carries no CTF section.
 kernel = "build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/mach.development.bcm2837.unstripped"
 # The decompressed arm64 kernelcache Mach-O slice.
