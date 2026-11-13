@@ -1,0 +1,216 @@
+From: UniXNU bitra bring-up
+Subject: [PATCH] arm: draw kprintf on the boot framebuffer when there is no UART
+
+bitra has no usable debug UART, and _PE_create_console maps Apple's fixed
+0x3C0FC000 trampoline, checks it for the CRBT/CMSH/UNFK magic, and installs a
+console over a buffer it then zeroes. Every kprintf after that writes into
+nothing, so the kernel boots silently once it takes over.
+
+Install a framebuffer backend for the serial console instead. DarwinBoot hands
+the GOP framebuffer over in boot_args and PE_init_platform saves it in
+PE_state.video, so no device-tree node or firmware call is needed: glyphs from
+XNU's own iso_font are expanded straight into that buffer.
+
+Lines wrap to the top rather than scrolling, and the row after the cursor is
+kept clear so the newest output is the easiest to find.
+
+Adapted from sing0626/UniXNU-marble, which does this for xnu-8796 on iOS
+16.7.16 with the same boot_args handoff.
+
+--- a/pexpert/pexpert/arm/protos.h	2026-11-14 04:32:07.940404252 +0800
++++ b/pexpert/pexpert/arm/protos.h	2026-11-14 04:32:07.972404252 +0800
+@@ -47,7 +47,8 @@
+ 	SERIAL_DOCKCHANNEL=0x2,
+ 	SERIAL_PI3_UART=0x4,
+ 	SERIAL_VMAPPLE_UART=0x8,
+-	SERIAL_DCC_UART=0x10
++	SERIAL_DCC_UART=0x10,
++	SERIAL_FBCON=0x20
+ } serial_device_t;
+ 
+ kern_return_t serial_irq_enable(serial_device_t device);
+--- a/pexpert/arm/pe_serial.c	2026-11-14 04:32:07.940404252 +0800
++++ b/pexpert/arm/pe_serial.c	2026-11-14 04:32:58.900404867 +0800
+@@ -697,6 +697,157 @@
+ 	gPESF = fns;
+ }
+ 
++/*****************************************************************************/
++
++/*
++ * Framebuffer "serial" for boards with no usable UART. kprintf output is drawn
++ * onto the framebuffer DarwinBoot passed in boot_args, which PE_init_platform
++ * saved in PE_state.video. Lines wrap back to the top instead of scrolling, and
++ * the row after the cursor is kept blank so the newest output is easy to find.
++ */
++
++extern unsigned char iso_font[256 * 16];
++
++#define FBCON_SCALE     2
++#define FBCON_FG        0xffffffffu
++#define FBCON_BG        0xff000000u
++
++static volatile uint32_t *fbcon_base;
++static uint32_t fbcon_width, fbcon_height, fbcon_stride;
++static uint32_t fbcon_cols, fbcon_rows, fbcon_col, fbcon_row;
++
++static void
++fbcon_clear_row(uint32_t row)
++{
++	for (uint32_t y = row * 16 * FBCON_SCALE; y < (row + 1) * 16 * FBCON_SCALE; y++) {
++		volatile uint32_t *line = fbcon_base + y * (fbcon_stride / 4);
++		for (uint32_t x = 0; x < fbcon_width; x++) {
++			line[x] = FBCON_BG;
++		}
++	}
++}
++
++static void
++fbcon_newline(void)
++{
++	fbcon_col = 0;
++	fbcon_row = (fbcon_row + 1) % fbcon_rows;
++	fbcon_clear_row(fbcon_row);
++	fbcon_clear_row((fbcon_row + 1) % fbcon_rows);
++}
++
++static void
++fbcon_init(void)
++{
++	fbcon_cols = fbcon_width / (8 * FBCON_SCALE);
++	fbcon_rows = fbcon_height / (16 * FBCON_SCALE);
++	fbcon_col = fbcon_row = 0;
++	for (uint32_t r = 0; r < fbcon_rows; r++) {
++		fbcon_clear_row(r);
++	}
++}
++
++static unsigned int
++fbcon_transmit_ready(void)
++{
++	return 1;
++}
++
++static void
++fbcon_transmit_data(uint8_t c)
++{
++	if (c == '\r') {
++		fbcon_col = 0;
++		return;
++	}
++	if (c == '\n') {
++		fbcon_newline();
++		return;
++	}
++	if (fbcon_col >= fbcon_cols) {
++		fbcon_newline();
++	}
++	const unsigned char *glyph = iso_font + c * 16;
++	uint32_t x0 = fbcon_col * 8 * FBCON_SCALE, y0 = fbcon_row * 16 * FBCON_SCALE;
++	for (uint32_t gy = 0; gy < 16; gy++) {
++		for (uint32_t sy = 0; sy < FBCON_SCALE; sy++) {
++			volatile uint32_t *line = fbcon_base + (y0 + gy * FBCON_SCALE + sy) * (fbcon_stride / 4) + x0;
++			for (uint32_t gx = 0; gx < 8; gx++) {
++				uint32_t px = (glyph[gy] & (1u << gx)) ? FBCON_FG : FBCON_BG;
++				for (uint32_t sx = 0; sx < FBCON_SCALE; sx++) {
++					line[gx * FBCON_SCALE + sx] = px;
++				}
++			}
++		}
++	}
++	fbcon_col++;
++}
++
++static unsigned int
++fbcon_receive_ready(void)
++{
++	return 0;
++}
++
++static uint8_t
++fbcon_receive_data(void)
++{
++	return 0;
++}
++
++static struct pe_serial_functions fbcon_serial_functions =
++{
++	.init = fbcon_init,
++	.transmit_ready = fbcon_transmit_ready,
++	.transmit_data = fbcon_transmit_data,
++	.receive_ready = fbcon_receive_ready,
++	.receive_data = fbcon_receive_data,
++	.device = SERIAL_FBCON
++};
++
++static int
++fbcon_map_and_register(uint64_t phys, uint64_t map_size)
++{
++	uint64_t need;
++
++	if (!fbcon_width || !fbcon_height || fbcon_stride < fbcon_width * 4) {
++		return 0;
++	}
++	if (fbcon_stride > 0xffffffffu / fbcon_height) {
++		return 0;
++	}
++	need = (uint64_t)fbcon_stride * fbcon_height;
++	if (phys == 0 || map_size < need) {
++		return 0;
++	}
++	fbcon_base = (volatile uint32_t *)ml_io_map_wcomb(phys, map_size);
++	if (fbcon_base == NULL) {
++		return 0;
++	}
++	register_serial_functions(&fbcon_serial_functions);
++	return 1;
++}
++
++static void
++fbcon_probe(void)
++{
++	/*
++	 * Take the geometry from boot_args, which DarwinBoot filled from GOP and
++	 * PE_init_platform already saved. No device-tree node is needed.
++	 */
++	if (PE_state.video.v_baseAddr == 0 || PE_state.video.v_depth < 32) {
++		return;
++	}
++	if (PE_state.video.v_width > 0xffffffffu || PE_state.video.v_height > 0xffffffffu ||
++	    PE_state.video.v_rowBytes > 0xffffffffu) {
++		return;
++	}
++	fbcon_width = (uint32_t)PE_state.video.v_width;
++	fbcon_height = (uint32_t)PE_state.video.v_height;
++	fbcon_stride = (uint32_t)PE_state.video.v_rowBytes;
++	(void)fbcon_map_and_register(PE_state.video.v_baseAddr, (uint64_t)fbcon_stride * fbcon_height);
++}
++
+ #if HIBERNATION
+ /**
+  * Transitions the serial driver into a mode that can be run in the hibernation
+@@ -771,8 +922,23 @@
+ 
+ 	soc_base = pe_arm_get_soc_base_phys();
+ 
++	fbcon_probe();
+ 	if (soc_base == 0) {
+-		return 0;
++		/*
++		 * No UART on this board: the console is the framebuffer, if it came
++		 * through. Without either there is no way to report anything.
++		 */
++		if (gPESF == NULL) {
++			return 0;
++		}
++		fns = gPESF;
++		while (fns != NULL) {
++			serial_do_transmit = 1;
++			fns->init();
++			fns = fns->next;
++		}
++		uart_initted = true;
++		return 1;
+ 	}
+ 
+ 	PE_parse_boot_argn("disable-uart-irq", &disable_uart_irq, sizeof(disable_uart_irq));
