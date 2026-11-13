@@ -152,7 +152,14 @@ kernel_args = ["-v"]
 # panic_screen is off: the screen needs 0xa2f bytes of __TEXT padding and only 0xa00 remain
 # ("the padding ends at 0xfffffff0073faff0"), so the emitter refuses it. The reset delay is
 # the signal here and does not need the screen.
+# Bisect the calls _arm_init makes after _arm_vm_init. The order is:
+#   _patch_low_glo, _PE_consistent_debug_inherit, _serial_init,
+#   _kernel_startup_initialize_upto, then the first _kprintf.
+# A reset proves that symbol returned, so each cycle moves the fence one call further.
 entry_probe_reset_delay = 6
+entry_probe_reset_after = "_patch_low_glo"
+entry_probe_reset_in = "_arm_init"
+entry_probe_reset_occurrence = 1
 
 [payload.adt]
 # The Qualcomm SoC ID of SM8250 (356), from qcom,msm-id = <0x164 0x20001> in the board's DTB.
