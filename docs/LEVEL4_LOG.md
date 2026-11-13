@@ -39,3 +39,34 @@ Each entry records what the device did, not what was expected.
 Setting the fence on `_patch_low_glo` and observing no reset proved nothing: that call is
 guarded by `cbz w8, 0xfffffff0079addd8`, so with a zero flag the probe's instruction never
 runs. Only fences on unconditional instructions carry information.
+
+## 2026-11-14 — root cause of the silence
+
+The kernel is running: `_arm_vm_init` returns (reset probe fires), `_serial_init` returns
+(reset probe fires). The stall is not a hang — there is simply **no console**.
+
+`_PE_create_console` hard-codes Apple's framebuffer trampoline:
+
+```asm
+mov  w0, #0xc000
+movk w0, #0x3c0f, lsl #16     ; 0x3C0FC000
+mov  w1, #0x4000              ; 16 KiB
+bl   _ml_io_map_wcomb
+...
+ldr  w8, [x0]                 ; expect CRBT / CMSH / UNFK
+```
+
+0x3C0FC000 is not this board's framebuffer, so the magic check fails and the console is
+installed over a buffer the kernel then zeroes. Every later `_kprintf` writes into nothing.
+
+`GopFramebuffer` is the component that replaces this path with the firmware GOP handoff. It is
+in `[components] include` but was never in `[kernel] archives`, so it was never built. Adding
+it fails to compile, and the catalog explains why:
+
+```toml
+os_abi = ["ipados-17.7.11-21H461", "ipados-27.0.1-24A446"]
+```
+
+`NativeMobileDisplay.cpp:126` fails on `OSValueObject`'s `unused1` field — an iOS 16 versus
+iPadOS 17 header difference. No component in `components.toml` lists `ios-16.5-20F66`; all 28
+target iPadOS 17.7 or 27.0. The console path for xnu-8796 has to be written for this board.
