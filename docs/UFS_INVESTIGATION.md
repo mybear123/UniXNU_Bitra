@@ -94,11 +94,12 @@ valid ufs fw found, start upgrade...
   已解出 4,247,560 字节（`out1.bin`），但其中不含 UFSDxe 的 FILE_GUID，
   结构与本项目构建产物不同，暂不作为替换来源。
 
-## 第二轮：UFS 已通过，问题移到 PIL
+## 第二轮：UFS 仍未通过（上一稿标题写"已通过"是错的）
 
 ### 事实
 
-`EnableUfsIOC` 由 0 改 1 后，`UFS.c:1029` 的 `Device Error` 消失。固件继续走到 PIL：
+`EnableUfsIOC` 由 0 改 1 后，`UFS.c:1029` 的 `Device Error` 换成另一种失败；
+UFS 始终没有初始化成功。之后固件继续加载其余驱动，最后停在 PIL：
 
 ```
 Loading driver ... PILDxe.efi
@@ -145,3 +146,44 @@ UFS 有 6 个 LUN，PIL 需要的分区在第 4 个：
 2. 若 UEFI 只暴露了 LUN 0，则要改 UFSDxe 的 LUN 扫描或 `ConfigurationMapLib`
 3. 对照 `[AUTO] ABL`：本板从 boot 分区启动，UEFI 由 ABL 加载，PIL 再读 ABL 属重复动作，
    可试将该行注释掉，观察是否跳过该错误（能否继续取决于其它 PIL 项是否必需）
+
+## 第三轮：实测的四种组合（全部失败）
+
+| `EnableUfsIOC` | SMMU 对 UFS 的处理 | 真机现象 |
+|---|---|---|
+| 0（厂商值） | 设 FAULT | `ufs_error_log: 28b` → `UFS.c:1029` 断言 |
+| 1 | 设 FAULT | `UFS card IOMMU domain attach ARID 0x0 failed` → `UFSSmmuConfig Failed` → UFSDxe start failed |
+| 0 | 保留 XBL 状态 | UFSDxe 卡住后重启 |
+| 1 | 设 BYPASS | UFSDxe 卡住后重启（日志停在 `Loading driver ... UFSDxe.efi`，无任何输出） |
+
+结论：换驱动（bitra 与 alioth 的 `UFSDxe.efi` 报错完全一致）、改 IOC、改 SMMU 模式，
+都无法让 UFS 初始化。Mut-Silicium v3.3–v3.7 的发行包里**没有 bitra 镜像**，
+无法取得"已工作"的对照基线。
+
+## 已确认的厂商事实
+
+从手机自带固件 `imagefv/xbl_ddr5.elf` 中直接提取（明文配置块）：
+
+```
+EnableUfsIOC = 0
+UfsSmmuConfigForOtherBootDev = 1
+SecPagePoolCount = 0x1800
+SecurityFlag = 0xC4
+ShmBridgememSize = 0xA00000
+EnableSecurityHoleForSplashPartition = 0x1
+```
+
+与本项目 `ConfigurationMapLib.c` 逐键比对，48 个键中只有 `EnableUfsIOC` 不同（我们曾改为 1）。
+
+设备 DT `/proc/device-tree/soc/ufshc@1d84000/` 共 39 个子项，**没有 `iommus`**；
+官方内核 `21619/kona.dtsi` 的同一节点也没有；Linux `ufs-qcom.c` 无 SMMU 代码。
+即 Android 下 UFS 不经 SMMU 翻译。
+
+## 转向：绕开 UFS
+
+日志显示 UFSDxe 失败后固件并未停止，仍继续加载 FeatureEnablerDxe / ScsiDxe / PILDxe；
+panic 来自 `uefipil.cfg` 的 `[AUTO] ABL`——PIL 强制读取 UFS 上的 abl 分区。
+
+已将该行注释掉，并将 `ArmSmmuDetach` 的跳过流改为 BYPASS、UFS 的 `0x0E0/0x4E0`
+并入同一次调用。目标是让固件跳过 PIL 的存储访问，直接进入 UniXNU 菜单，
+由 payload ramdisk 提供内核与 Data 卷（与 apollo 的 RamBlock 路线一致）。
