@@ -164,7 +164,7 @@ kernel_args = ["-v"]
 # instruction never runs and the device simply does not reset. Fence on the unconditional call
 # to _PE_consistent_debug_inherit instead (0xfffffff0079addd8), which always executes.
 entry_probe_reset_delay = 6
-entry_probe_reset_after = "_PE_consistent_debug_inherit"
+entry_probe_reset_after = "_serial_init"
 entry_probe_reset_in = "_arm_init"
 entry_probe_reset_occurrence = 1
 
