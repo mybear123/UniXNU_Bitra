@@ -163,10 +163,13 @@ kernel_args = ["-v"]
 # Fencing at 0xfffffff0079addd4 therefore proves nothing when the flag is zero: the probe's
 # instruction never runs and the device simply does not reset. Fence on the unconditional call
 # to _PE_consistent_debug_inherit instead (0xfffffff0079addd8), which always executes.
-entry_probe_reset_delay = 6
-entry_probe_reset_after = "_serial_init"
-entry_probe_reset_in = "_arm_init"
-entry_probe_reset_occurrence = 1
+# The entry probe has done its job: MMU enable, _arm_vm_init and _serial_init all return.
+# Turn it off now so the console patch is measured on its own, with nothing drawing bars.
+# entry_probe_reset_delay is left here, commented, for the next bisect.
+# entry_probe_reset_delay = 6
+# entry_probe_reset_after = "_serial_init"
+# entry_probe_reset_in = "_arm_init"
+# entry_probe_reset_occurrence = 1
 
 [payload.adt]
 # The Qualcomm SoC ID of SM8250 (356), from qcom,msm-id = <0x164 0x20001> in the board's DTB.
