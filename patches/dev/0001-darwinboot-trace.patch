@@ -1,0 +1,71 @@
+From 2922ceea4875609ff3af2a318bea3a96dadb39ad Mon Sep 17 00:00:00 2001
+From: mybear123 <2792628710@qq.com>
+Date: Sat, 14 Nov 2026 01:48:33 +0800
+Subject: [PATCH] debug: print each stage of Boot() to locate the hang on bitra
+
+The board prints the UniXNU handoff line and then nothing, and "loader returned"
+never appears, so Boot() does not return. HandleProtocol and OpenVolume are silent
+returns in the original code and every other failure is behind Fail:, which made the
+stall indistinguishable from a rejected boot.
+
+Adds nine Print() calls: entry with volume/path/kexts/dt/ramdisk/el, inputs accepted,
+filesystem, open volume, reading kernel, kernel status and size, parsing kernel, parse
+status with base and end, reading adt, adt status and size.
+---
+ DarwinBootPkg/Driver/DarwinBoot.c | 14 ++++++++++++++
+ 1 file changed, 14 insertions(+)
+
+diff --git a/DarwinBootPkg/Driver/DarwinBoot.c b/DarwinBootPkg/Driver/DarwinBoot.c
+index f0f7650..845dc48 100644
+--- a/DarwinBootPkg/Driver/DarwinBoot.c
++++ b/DarwinBootPkg/Driver/DarwinBoot.c
+@@ -828,12 +828,18 @@ Boot (
+   DARWIN_LOADER_INPUT             Inputs[DARWIN_INPUT_COUNT];
+ 
+   (VOID)This;
++  Print (L"DARWINBOOT: enter\n");
+   if ((Request == NULL) || (Request->Volume == NULL) || (Request->KernelPath == NULL)) { return EFI_INVALID_PARAMETER; }
++  Print (L"DARWINBOOT: volume=%p path=%s kexts=%lu dt=%p/%lu ramdisk=%p/%lu el=%lu\n",
++         Request->Volume, Request->KernelPath, (UINT64)Request->KextCount,
++         Request->DeviceTree, (UINT64)Request->DeviceTreeSize,
++         Request->Ramdisk, (UINT64)Request->RamdiskSize, DarwinCurrentEl ());
+   if ((Request->KextCount != 0) || (Request->DeviceTree != NULL) || (Request->DeviceTreeSize != 0) ||
+       (DarwinCurrentEl () != 4)) {
+     Print (L"DARWINBOOT: unsupported inputs or exception level; firmware retained\n");
+     return EFI_UNSUPPORTED;
+   }
++  Print (L"DARWINBOOT: inputs accepted\n");
+   if (!RamdiskLayout (Request->Ramdisk, Request->RamdiskSize, &RamdiskExpandedSize, &RamdiskPacked)) {
+     Print (L"DARWINBOOT: ramdisk layout rejected, %lu bytes\n", (UINT64)Request->RamdiskSize);
+     return EFI_BAD_BUFFER_SIZE;
+@@ -865,19 +871,27 @@ Boot (
+   ExcludedCount = 0;
+   Capacity = 0;
+   Status = gBS->HandleProtocol (Request->Volume, &gEfiSimpleFileSystemProtocolGuid, (VOID **)&Fs);
++  Print (L"DARWINBOOT: filesystem %r\n", Status);
+   if (EFI_ERROR (Status)) { return Status; }
+   Status = Fs->OpenVolume (Fs, &Root);
++  Print (L"DARWINBOOT: open volume %r\n", Status);
+   if (EFI_ERROR (Status)) { return Status; }
++  Print (L"DARWINBOOT: reading kernel\n");
+   Status = ReadFile (Root, Request->KernelPath, KERNEL_LIMIT, &Image, &ImageSize);
++  Print (L"DARWINBOOT: kernel %r %lu bytes\n", Status, (UINT64)ImageSize);
+   if (EFI_ERROR (Status)) { goto Fail; }
++  Print (L"DARWINBOOT: parsing kernel\n");
+   Status = ParseKernel (Image, ImageSize, &Kernel);
++  Print (L"DARWINBOOT: parse %r base=0x%lx end=0x%lx\n", Status, Kernel.Base, Kernel.End);
+   if (EFI_ERROR (Status)) { goto Fail; }
+   Length = StrSize (Request->KernelPath);
+   TreePath = AllocatePool (Length + 11 * sizeof (CHAR16));
+   if (TreePath == NULL) { Status = EFI_OUT_OF_RESOURCES; goto Fail; }
+   CopyMem (TreePath, Request->KernelPath, Length);
+   StrCatS (TreePath, Length / sizeof (CHAR16) + 11, L".adt");
++  Print (L"DARWINBOOT: reading adt %s\n", TreePath);
+   Status = ReadFile (Root, TreePath, SIZE_16MB, &Tree, &TreeSize);
++  Print (L"DARWINBOOT: adt %r %lu bytes\n", Status, (UINT64)TreeSize);
+   if (EFI_ERROR (Status)) { goto Fail; }
+   Offset = 0;
+   RamdiskOffset = MAX_UINTN;
+-- 
+2.43.0
+
