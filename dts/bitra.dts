@@ -50,17 +50,11 @@
 &cpu6 { status = "okay"; };
 &cpu7 { status = "okay"; };
 
-/* Cluster topology, only valid together with native-smp-type-clusters.patch: without it the
- * topology parser maps a P core to cluster index 1 while MAX_CPU_CLUSTERS is 1 and writes past
- * the end of cluster_phys_to_logical on the stack. The two must be enabled as one change. */
-&cpu0 { unixnu,cluster-type = "E"; };
-&cpu1 { unixnu,cluster-type = "E"; };
-&cpu2 { unixnu,cluster-type = "E"; };
-&cpu3 { unixnu,cluster-type = "E"; };
-&cpu4 { unixnu,cluster-type = "P"; };
-&cpu5 { unixnu,cluster-type = "P"; };
-&cpu6 { unixnu,cluster-type = "P"; };
-&cpu7 { unixnu,cluster-type = "P"; };
+/* No unixnu,cluster-type here. Those properties are read by native-smp-type-clusters.patch,
+ * which is written against xnu-10063 and does not apply to this board's xnu-8796 (measured:
+ * "patch failed: osfmk/kern/thread_group.c:1332"). Enabling them without that patch makes the
+ * topology parser write past cluster_phys_to_logical. Port the patch to xnu-8796 first, then
+ * add the four E and four P entries back as one change. */
 
 // Storage: the same UFS host controller and PHY as every other SM8250 board
 // (ufshc@1d84000, phy@1d87000). Enabled so the ShengUfs component can probe once it is

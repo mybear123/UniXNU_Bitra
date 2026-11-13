@@ -1,11 +1,15 @@
 # Shared SM8250 / SM8250-AC (kona) support.
 #
-# Three candidate repositories exist. This one is chosen because it is the source the alioth
-# record pins and it carries the two native-smp patches the board DTS relies on
-# (unixnu,cluster-type). The others are not interchangeable: ht94911's carries only ArmCpu and
-# no XNU patches, Pistachio's leaves the 8-core MPIDR and cluster patches in device repos.
+# Three candidate repositories exist and they are not interchangeable:
+#   FFT-infra       pins two XNU patches written against xnu-10063 (native-smp-secondary,
+#                   native-smp-type-clusters). Applied to this board's xnu-8796 they fail --
+#                   measured 2026-11-13: "patch failed: osfmk/kern/thread_group.c:1332".
+#   ht94911         carries only ArmCpu, no XNU patches, and no device-tree/ADT names.
+#   Pistachio       the source UniXNU-apollo uses; its series is deliberately empty for
+#                   xnu-8796 and its DTSI carries the ADT names the drivers match on.
+# bitra runs iOS 16.5 (xnu-8796.121.2), so Pistachio's is the one that applies.
 [[source]]
 name = "sm8250"
 kind = "soc"
-git = "https://github.com/FFT-infra/UniXNU-sm8250-common"
-commit = "a67a9bf33e44b29c275d13225633ec3475c38461"
+git = "https://github.com/Pistachio-Project/UniXNU-sm8250-common"
+commit = "13f1d8739a742ebe93e7847b8547ab99bcde5b34"
