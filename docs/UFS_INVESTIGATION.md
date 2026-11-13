@@ -347,7 +347,18 @@ DARWINBOOT: ARM64 va=... pa=... args=... entry=... owned=...
 XNU 自身无输出。原因是内核以 `--skip-prelink` 构建，不含任何 prelinked kext；
 平台专家、控制台、存储、AMFI、APFS 都在 prelinked kext 里。这是预期行为。
 
-### 同时修正
+### 关于「AllocatePool 卡住」的误判（已撤销）
+
+9bb4df7 曾判断 `AllocatePool` 在 16.7 MiB 请求上挂起，转而改用 `AllocatePages`。
+加入 QTEE 后回退到 `AllocatePool`，真机同样出绿条 —— 说明池分配从来没有问题。
+
+真实原因：分配器以 2 MiB 粒度返回 `0x81350000`，落在同一个空洞内。小请求分到的地址
+在已映射区，大请求分到空洞区，于是表现为「大请求卡住、小请求正常」。
+
+最终净差异：只有 `MemoryMapLib.c` 一行区域定义（加 5 行注释）。
+`PcdDebugPrintErrorLevel` 也已恢复上游默认，未做覆盖。
+
+### 早期记录（已作废）
 
 `PcdDebugPrintErrorLevel` 由 `0x00000000` 改为 `0x00000006`（ERROR|WARN）：
 `UniXNURamDiskDxe` 通过 `DEBUG(DEBUG_ERROR)` 报告已发布的块设备范围与状态，
