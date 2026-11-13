@@ -74,17 +74,20 @@ source = "device:dts/bitra.dts"
 include_dirs = ["soc:dts"]
 
 [firmware]
-# bitraPkg comes from Mu-Silicium v3.7 (tag 1a25cfd678d0061483b4cebd1b4339a01ce5cfe5), which is
-# the only published UEFI port for this board. The checkout named by {uefi} does not exist yet:
-# it is the fork that will carry bitraPkg plus UniXNU's DarwinBoot/ramdisk integration.
+# bitraPkg comes from Mu-Silicium v3.7 (tag 1a25cfd678d0061483b4cebd1b4339a01ce5cfe5), the only
+# published UEFI port for this board. https://github.com/mybear123/uefi-bitra carries that tree;
+# bitraPkg is unchanged from upstream and the fork exists to host UniXNU's build inputs.
 config = "bitra"
 dsc = "Platforms/Realme/bitraPkg/bitra.dsc"
 fd = "Build/bitraPkg/{target}_CLANGPDB/FV/SILICIUM_UEFI.fd"
-# The five base patches build_uefi.py always applies, plus the GIC spurious-interrupt fix the
-# other SM8250 boards carry.
-patches = ["Resources/MuPatches/AsmMacroLib.patch", "Resources/MuPatches/Auth-Service.patch", "Resources/MuPatches/Boot-Manager.patch", "Resources/MuPatches/Timer.patch", "Resources/MuPatches/Usb-Bus.patch", "Resources/MuPatches/Gic-Spurious.patch"]
+# Only these three exist in Mu-Silicium v3.7's Resources/MuPatches (ls on the tag). They are the
+# ones build_uefi.py applies to Mu_Basecore; patches other boards carry (AsmMacroLib,
+# Boot-Manager, Gic-Spurious) came from later revisions and are absent here.
+patches = ["Resources/MuPatches/Auth-Service.patch", "Resources/MuPatches/Timer.patch", "Resources/MuPatches/Usb-Bus.patch"]
 packages = ["{uefi}", "{uefi}/Platforms/Realme", "{tree}/package", "{tree}/drivers/DarwinBoot", "{edk2}", "{uefi}/Common/Mu", "{uefi}/Common/Mu_OEM_Sample", "{uefi}/Silicon/Qualcomm", "{uefi}/Silicon/Silicium", "{uefi}/Silicium-ACPI", "{uefi}/Silicium-ACPI/Platforms/Realme", "{uefi}/Silicium-ACPI/Silicon/Qualcomm"]
 
+# The FD window (0x9FC00000 + 0x300000) is not set here: firmware.py reads it from the
+# checkout's Resources/Configs/bitra.toml [uefi_fd], which v3.7 already carries.
 [firmware.defines]
 # bitra is SM8250-AC; Mu-Silicium's bitra.dsc selects SOC_TYPE 2 for that part.
 ENABLE_SECUREBOOT = "0"
@@ -99,11 +102,6 @@ BUILDID_STRING = "bitra-unixnu"
 [bootimg.image]
 header_version = 1
 kernel_compression = "gzip"
-
-[firmware.defines.uefi_fd]
-# XBL loads the firmware volume into this window; both values are bitra's own.
-base = "0x9FC00000"
-size = "0x300000"
 
 [payload]
 volume = "BITRAESP"
