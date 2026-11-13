@@ -93,3 +93,55 @@ valid ufs fw found, start upgrade...
   sha256 `194eb7f6…b2ef`）。其 FFS 体为 LZMA 压缩的嵌套 FV，
   已解出 4,247,560 字节（`out1.bin`），但其中不含 UFSDxe 的 FILE_GUID，
   结构与本项目构建产物不同，暂不作为替换来源。
+
+## 第二轮：UFS 已通过，问题移到 PIL
+
+### 事实
+
+`EnableUfsIOC` 由 0 改 1 后，`UFS.c:1029` 的 `Device Error` 消失。固件继续走到 PIL：
+
+```
+Loading driver ... PILDxe.efi
+pil-abl Failed to read from partition
+Failed to load ELF File
+Auto processing of uefipil.cfg failed
+Calling target panic
+```
+
+### 已验证：PIL 的 GUID 配置是对的
+
+从设备直接读出 `sde` 的 GPT（`dd` 4096 字节 × 2，解析 GPT 头与 entry 表）：
+
+| 分区 | 类型 GUID | 与 uefipil.cfg 比对 |
+|---|---|---|
+| `abl` | `bd6928a1-4ce0-a038-4f3a-1495e3eddffb` | 与 `PartiGuid = "BD6928A1 4CE0 A038 4F3A 1495E3EDDFFB"` **一致** |
+| `imagefv` | `17911177-c9e6-4372-933c-804b678e666f` | 与 `PartiGuid = "17911177 C9E6 4372 933C 804B678E666F"` **一致** |
+
+`PILDxe.efi` 在 bitra / alioth / pipa 三份二进制里**完全相同**（110,592 B），
+`APRIORI.inc` 的加载顺序也一致（DiskIoDxe → PartitionDxe → UFSDxe → PILProxyDxe → PILDxe）。
+
+### 已验证：不是 UFS 驱动的问题
+
+bitra 与 alioth 的 `UFSDxe.efi` 在初始化路径上**字符串集合完全相同**，唯一差异是
+bitra 多 12 条 OPLUS UFS 固件升级字符串（`oplusreserve1` 分区、magic/CRC、写 flag）。
+换用 alioth 的 UFSDxe 后 UFS 同样能过，PIL 同样报错——**驱动主体一致，问题不在这里**。
+
+### bitra 的 UFS LUN 布局（实测）
+
+UFS 有 6 个 LUN，PIL 需要的分区在第 4 个：
+
+| LUN | 大小 | 内容 |
+|---|---|---|
+| `sda` | 254 GB | userdata、super |
+| `sdb` | 8 MB | xbl、xbl_config |
+| `sdc` | 8 MB | last_parti |
+| `sdd` | 128 MB | cdt、ddr |
+| **`sde`** | **1.1 GB** | **abl(`sde8`)、boot(`sde11`)、modem、imagefv(`sde25`)、dtbo、recovery** |
+| `sdf` | 420 MB | opporeserve1-4、modemst |
+
+### 下一步
+
+1. 抓完整启动日志，确认 UFS 枚举出的 LUN 数量，以及 PIL 挂载时用的是哪个句柄
+2. 若 UEFI 只暴露了 LUN 0，则要改 UFSDxe 的 LUN 扫描或 `ConfigurationMapLib`
+3. 对照 `[AUTO] ABL`：本板从 boot 分区启动，UEFI 由 ABL 加载，PIL 再读 ABL 属重复动作，
+   可试将该行注释掉，观察是否跳过该错误（能否继续取决于其它 PIL 项是否必需）
