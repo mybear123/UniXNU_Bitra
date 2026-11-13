@@ -143,6 +143,19 @@ kernel_args = ["-v"]
 [payload.adt]
 # The Qualcomm SoC ID of SM8250 (356), from qcom,msm-id = <0x164 0x20001> in the board's DTB.
 chip_id = "164"
+
+# The kernel window is 256 MiB (WINDOW_SIZE in DarwinBoot.c) and the property's validator
+# refuses anything smaller. A single 256 MiB run cannot be satisfied here: measured
+# 2026-11-14, a 16 MiB AllocatePages returns at once (0x81400000) while 32 MiB never does.
+# The excluded-range table below is what makes this work: with it DarwinBoot takes the
+# AllocateSpan path, which allocates only the window head and leaves the rest to the final
+# memory map, so no large contiguous run is required.
+owned_memory_size = "0x10000000"
+
+# Let the window span more than one run of free memory by filling a table of the ranges the
+# kernel must not use. The board's map is fragmented by TZApps/PIL/display reservations, so a
+# single 64 MiB run is not guaranteed.
+owned_memory_excluded_ranges = 64
 # Requires the phone: --unique-chip-id or UNIXNU_UNIQUE_CHIP_ID at build time.
 unique_chip_id = "required"
 
