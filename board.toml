@@ -156,8 +156,15 @@ kernel_args = ["-v"]
 #   _patch_low_glo, _PE_consistent_debug_inherit, _serial_init,
 #   _kernel_startup_initialize_upto, then the first _kprintf.
 # A reset proves that symbol returned, so each cycle moves the fence one call further.
+# _patch_low_glo sits behind a conditional branch:
+#   0xfffffff0079addc4  ldr  w8, [x8, #0x490]
+#   0xfffffff0079addd0  cbz  w8, 0xfffffff0079addd8   ; skips the call
+#   0xfffffff0079addd4  bl   _patch_low_glo
+# Fencing at 0xfffffff0079addd4 therefore proves nothing when the flag is zero: the probe's
+# instruction never runs and the device simply does not reset. Fence on the unconditional call
+# to _PE_consistent_debug_inherit instead (0xfffffff0079addd8), which always executes.
 entry_probe_reset_delay = 6
-entry_probe_reset_after = "_patch_low_glo"
+entry_probe_reset_after = "_PE_consistent_debug_inherit"
 entry_probe_reset_in = "_arm_init"
 entry_probe_reset_occurrence = 1
 
