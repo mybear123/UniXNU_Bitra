@@ -242,3 +242,50 @@ UniXNU 就读不到配置。
 
 1. 查最新版 SEC 是否仍以其他 GUID/方式传 x0，改 `UniXNURamDiskDxe` 的 GUID
 2. 从 `uefi-alioth` 移植 `ShengBootMemoryDxe`（板级驱动，发布 payload 块设备）
+
+## 第五轮：UniXNU 菜单出现，XNU 交接开始
+
+### 修复 `no boot entry found`
+
+根因是 SEC 从不创建 `gSiliciumEntryArgHobGuid`
+（`DAEE82E6-8090-4E72-BFB9-78C13CD4E359`）。`UniXNURamDiskDxe` 需要它来取得
+上一阶段传入的 x0（DTB 物理地址），再读 `/chosen` 的 `linux,initrd-start/end`，
+据此发布 payload 块设备。
+
+从 `UniXNU/uefi-sheng` 的 `Silicon/Silicium/SiliciumPkg` 移植 5 个文件：
+
+| 文件 | 作用 |
+|---|---|
+| `SiliciumPkg.dec` | 新增 `gSiliciumEntryArgHobGuid` |
+| `Sec/Sec.inf` | 声明该 GUID |
+| `Sec/Sec.c` | `BuildGuidDataHob` 写入 x0；MMU 前清各级 D-cache；改用 `WriteBackInvalidateDataCacheRange` 保住 `gSecEntryArg0` 与活动栈帧 |
+| `Sec/AArch64/ModuleEntryPoint.S` | 先 `msr SPSel, #1` 建立栈，再把 x0 存入 `gSecEntryArg0` |
+| `Sec/AArch64/Helper.S` | 新增按 set/way 清理 D-cache 的 `SecCleanInvalidateDataCacheAll` |
+
+注意：这一处改动**不需要知道 bitra 的内存布局**——`gSecEntryArg0` 是入口寄存器 x0
+的运行时原值，与板级地址无关。
+
+### 真机结果
+
+菜单出现 `iOS 16.5` 条目，选中后：
+
+```
+xnu: handing off 0 staged kext(s) to loader
+```
+
+随后停在 UniXNU 界面，无后续输出。
+
+`0 staged kexts` 的来源：`package/UniXNUPkg/Library/UniXNULib/Kext.c:100`
+的 `UniXNUStageKexts` 统计 `Config->Kexts` 与 `Entry->KextCount`，二者都来自
+payload 卷的 `unixnu.toml` 的 `[[kext]]` 条目。当前 payload 只有
+`EFI/UniXNU/Payloads/kernel.macho` 与 `kernel.macho.adt`，没有任何 kext 条目。
+
+### 剩余缺口（按依赖顺序）
+
+1. **prelink**：内核是用 `--skip-prelink` 构建的，不含 prelinked kext。
+   完整 prelink 卡在 `emit_prelink.py` 的
+   `External PC-relative encoding at 0xfffffff005b8e1cc`；迭代扩充 roots 后又撞上
+   `Kernel target 0xfffffff0076db960 has 0 native address candidates`。
+2. **trust cache**：payload 里没有 `kernel.macho.trustcache`，AMFI 会拒绝首个 exec。
+3. **Data 卷**：没有 `scratch-data.img`，即使内核起来也无根卷。
+4. **UFS**：真实根卷所在，仍未解决（见前四轮）。
