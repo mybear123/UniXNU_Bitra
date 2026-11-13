@@ -111,7 +111,7 @@ size_mib = 192
 loader = "firmware"
 title = "iOS 16.5"
 # bitra's DRAM starts at 0x80000000; the size must match dts/bitra.dts and the retail variant.
-dram_size = "0x300000000"
+dram_size = "0x300000000"  # 12 GiB, /proc/meminfo MemTotal 11790156 kB
 timeout = 3
 kernel_args = ["-v"]
 
