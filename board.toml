@@ -85,7 +85,7 @@ fd = "Build/bitraPkg/{target}_CLANGPDB/FV/SILICIUM_UEFI.fd"
 # Boot-Manager, Gic-Spurious) came from later revisions and are absent here.
 patches = ["Resources/MuPatches/Auth-Service.patch", "Resources/MuPatches/Timer.patch", "Resources/MuPatches/Usb-Bus.patch"]
 # Mu-Silicium v3.7 keeps these as git submodules; the firmware step checks them out.
-submodules = ["Common/Mu", "Common/Mu_OEM_Sample", "Silicium-ACPI", "Silicon/Silicium/OpensslPkg/Library/OpensslLib/openssl"]
+submodules = ["Binaries", "Common/Mu", "Common/Mu_OEM_Sample", "Silicium-ACPI", "Silicon/Silicium/OpensslPkg/Library/OpensslLib/openssl"]
 # Paths that exist in Mu-Silicium v3.7. Its Silicium-ACPI submodule is laid out as
 # Common/ Compiler/ Platforms/ SoCs/, with no Silicon/ directory, so the newer
 # "{uefi}/Silicium-ACPI/Silicon/Qualcomm" entry that alioth carries is absent here; EDK II
@@ -109,13 +109,30 @@ BUILDID_STRING = "bitra-unixnu"
 [bootimg]
 # Mu-Silicium's own boot shim values for bitra (Resources/Configs/bitra.toml, v3.7):
 # header_version 1, gzip kernel, DTB appended to the kernel.
+# Read from the board's own stock boot.img (`~/unixnu-work/backup/boot.img`, header dump):
+#   magic ANDROID!, header_version 2, kernel_size 43849744, kernel_addr 0x8000,
+#   ramdisk_size 952279, ramdisk_addr 0x1000000, tags_addr 0x100, page_size 0x1000.
+# UniXNU's defaults (header v1, tags 0x1e00000) make the stock ABL answer
+# "Failed to load/authenticate boot image: Load Error", measured 2026-11-13.
 [bootimg.image]
+# v1, because the packer appends the device tree to the kernel (v1 convention); mkbootimg's v2
+# path insists on a separate --dtb and refuses an empty one.
 header_version = 1
+base = 0x0
+kernel_offset = 0x8000
+ramdisk_offset = 0x1000000
+tags_offset = 0x100
+pagesize = 4096
 kernel_compression = "gzip"
 
 [payload]
 volume = "BITRAESP"
-size_mib = 192
+# The board's boot partition measures 0x6000000 (96 MiB) on the device
+# (`fastboot getvar partition-size:boot`). The payload volume sits inside the boot image
+# beside the shim (112 B) and the 3 MiB firmware volume, so it cannot exceed what is left.
+# Contents here are two files: kernel.macho 17 MiB and kernel.macho.adt. 64 MiB leaves
+# room for the trust cache, a Data seed and the GPU addon later without crossing 96 MiB.
+size_mib = 64
 loader = "firmware"
 title = "iOS 16.5"
 # bitra's DRAM starts at 0x80000000; the size must match dts/bitra.dts and the retail variant.
