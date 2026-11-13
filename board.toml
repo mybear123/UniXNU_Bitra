@@ -84,10 +84,20 @@ fd = "Build/bitraPkg/{target}_CLANGPDB/FV/SILICIUM_UEFI.fd"
 # ones build_uefi.py applies to Mu_Basecore; patches other boards carry (AsmMacroLib,
 # Boot-Manager, Gic-Spurious) came from later revisions and are absent here.
 patches = ["Resources/MuPatches/Auth-Service.patch", "Resources/MuPatches/Timer.patch", "Resources/MuPatches/Usb-Bus.patch"]
-packages = ["{uefi}", "{uefi}/Platforms/Realme", "{tree}/package", "{tree}/drivers/DarwinBoot", "{edk2}", "{uefi}/Common/Mu", "{uefi}/Common/Mu_OEM_Sample", "{uefi}/Silicon/Qualcomm", "{uefi}/Silicon/Silicium", "{uefi}/Silicium-ACPI", "{uefi}/Silicium-ACPI/Platforms/Realme", "{uefi}/Silicium-ACPI/Silicon/Qualcomm"]
+# Mu-Silicium v3.7 keeps these as git submodules; the firmware step checks them out.
+submodules = ["Common/Mu", "Common/Mu_OEM_Sample", "Silicium-ACPI", "Silicon/Silicium/OpensslPkg/Library/OpensslLib/openssl"]
+# Paths that exist in Mu-Silicium v3.7. Its Silicium-ACPI submodule is laid out as
+# Common/ Compiler/ Platforms/ SoCs/, with no Silicon/ directory, so the newer
+# "{uefi}/Silicium-ACPI/Silicon/Qualcomm" entry that alioth carries is absent here; EDK II
+# refuses a PACKAGES_PATH entry that does not exist (error 000E).
+packages = ["{uefi}", "{uefi}/Platforms/Realme", "{tree}/package", "{tree}/drivers/DarwinBoot", "{edk2}", "{uefi}/Common/Mu", "{uefi}/Common/Mu_OEM_Sample", "{uefi}/Silicon/Qualcomm", "{uefi}/Silicon/Silicium", "{uefi}/Silicium-ACPI", "{uefi}/Silicium-ACPI/Platforms/Realme", "{uefi}/Silicium-ACPI/SoCs/Qualcomm"]
 
 # The FD window (0x9FC00000 + 0x300000) is not set here: firmware.py reads it from the
 # checkout's Resources/Configs/bitra.toml [uefi_fd], which v3.7 already carries.
+# --edk2 must be the Mu_Basecore submodule of the firmware checkout (v3.7 pins
+# 8d72fb322df9705a2f9287daa807ef12872d404e, branch release/202511). UniXNU's own edk2 feed
+# (mu_basecore release/202608) has removed ArmPkg/Library/ArmLib, which bitra.dsc requires:
+#   error 000E: ArmPkg/Library/ArmLib/ArmBaseLib.inf is not found in packages path
 [firmware.defines]
 # bitra is SM8250-AC; Mu-Silicium's bitra.dsc selects SOC_TYPE 2 for that part.
 ENABLE_SECUREBOOT = "0"
