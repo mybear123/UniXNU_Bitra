@@ -139,6 +139,12 @@ title = "iOS 16.5"
 dram_size = "0x300000000"  # 12 GiB, /proc/meminfo MemTotal 11790156 kB
 timeout = 3
 kernel_args = ["-v"]
+# The green handoff bar means DarwinBoot finished; nothing after it is visible yet because
+# no console exists that early. The entry probe paints a blue band when the kernel entry code
+# runs with the MMU off and a magenta one just before the MMU is enabled, so a screen that
+# keeps only the green band tells us the branch never reached the kernel at all.
+# See docs/guide/debugging.md "Green bar at handoff".
+panic_screen = true
 
 [payload.adt]
 # The Qualcomm SoC ID of SM8250 (356), from qcom,msm-id = <0x164 0x20001> in the board's DTB.
