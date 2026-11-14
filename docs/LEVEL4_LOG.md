@@ -147,3 +147,36 @@ Note on `initialize_screen()` (osfmk/console/video_console.c): `makeMapping` is
 already live, and this board's framebuffer base is aligned, so `makeMapping` is false and
 `v_baseAddr` is taken as a virtual address. That matters for the video console, not for this
 backend, which maps the physical address itself.
+
+## 2026-11-15 — layout check and the next measurement
+
+DarwinBoot's `Video[6]` and XNU's `Boot_Video` agree field for field:
+
+| index | DarwinBoot | XNU |
+| --- | --- | --- |
+| 0 | FrameBufferBase | v_baseAddr |
+| 1 | 1 | v_display |
+| 2 | RowBytes | v_rowBytes |
+| 3 | HorizontalResolution | v_width |
+| 4 | VerticalResolution | v_height |
+| 5 | 32 | v_depth |
+
+`offsetof(boot_args, CommandLine) == 0x6c`, asserted on both sides, so the command line
+carrying `serial=3` lands where `PE_parse_boot_argn` reads it.
+
+`serial_init()` runs twice: once at `arm_init.c:539` and again at `:748`, after
+`PE_create_console()` and `PE_init_printf()`. The second call takes the `uart_initted` early
+return, which calls `fns->init()` again; the backend's `cleared` flag stops it from clearing
+the screen a second time.
+
+No character reached `fbcon_transmit_data`, so the gate is between the console funnel and the
+backend. Two marks now separate the possibilities:
+
+| Mark | Position | Meaning |
+| --- | --- | --- |
+| red | right, one square above the white one | `uart_putc_options_` was entered: console output exists |
+| white | right, bottom | the backend received a character from outside the self-test |
+
+Red without white: `serial_do_transmit` is 0 or `gPESF` does not contain the backend.
+Neither mark: console output never reaches the funnel, so the console is still the video one
+(`cons_ops_index != SERIAL_CONS_OPS`) and `serial=3` was not applied.

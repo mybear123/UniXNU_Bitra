@@ -1,7 +1,7 @@
 Subject: [PATCH] arm: draw kprintf on the boot framebuffer when there is no UART
 
-bitra has no usable debug UART; UniXNU documents kernel logs as serial-only, so without a
-UART the kernel is silent once it takes over.
+bitra has no usable debug UART, and UniXNU documents kernel logs as serial-only, so without
+one the kernel is silent once it takes over.
 
 Install a framebuffer backend for the serial console. DarwinBoot hands the GOP framebuffer
 over in boot_args and PE_init_platform saves it in PE_state.video, so no device-tree node or
@@ -9,12 +9,13 @@ firmware call is needed: glyphs from XNU's own iso_font are expanded into that b
 
 Measured on bitra: init turns the screen its background colour and draws its own self-test
 line, so the mapping reaches the scanned buffer and glyph rendering works. No kprintf text
-appears. init therefore paints a white square the first time a character arrives from
-outside the self-test, which separates "console output never reaches this backend" from
-"output reaches it but is invisible".
+appears, and no character reaches the backend, so two marks locate the gate: a red square is
+painted the first time uart_putc_options_ is entered (console output exists at all), and a
+white square the first time the backend receives a character outside the self-test (the
+serial gate passed).
 
 The background is not black: a black clear cannot be told apart from a panel that lost
-signal. init clears only once, because serial_init can run more than once.
+signal. init clears only once, because serial_init runs twice.
 
 Reached only when a serial boot argument carries SERIALMODE_OUTPUT (serial=3): without it
 osfmk/arm/arm_init.c never calls switch_to_serial_console().
@@ -36,7 +37,7 @@ same boot_args handoff.
  kern_return_t serial_irq_enable(serial_device_t device);
 --- a/pexpert/arm/pe_serial.c
 +++ b/pexpert/arm/pe_serial.c
-@@ -697,6 +697,208 @@
+@@ -697,6 +697,227 @@
  	gPESF = fns;
  }
  
@@ -82,6 +83,25 @@ same boot_args handoff.
 +
 +static void
 +fbcon_transmit_data(uint8_t c);
++
++/*
++ * Diagnosis: paint a 32x32 square at (x,y) once. Called from the console
++ * funnel and from the backend, so two marks answer two different questions.
++ */
++static void
++fbcon_mark(uint32_t x, uint32_t y, uint32_t colour)
++{
++	if (fbcon_base == NULL || fbcon_width == 0) {
++		return;
++	}
++	uint32_t stride = fbcon_stride / 4;
++	for (uint32_t dy = 0; dy < 32; dy++) {
++		volatile uint32_t *line = fbcon_base + (y + dy) * stride + x;
++		for (uint32_t dx = 0; dx < 32; dx++) {
++			line[dx] = colour;
++		}
++	}
++}
 +
 +/* Set while fbcon_init draws its self-test, so that call is not counted as console output. */
 +static int fbcon_in_selftest;
@@ -141,7 +161,7 @@ same boot_args handoff.
 +		if (fbcon_base != NULL && fbcon_width > 0 && fbcon_rows > 0) {
 +			uint32_t stride = fbcon_stride / 4;
 +			uint32_t x = fbcon_width > 64 ? fbcon_width - 64 : 0;
-+			uint32_t y = fbcon_height > 64 ? fbcon_height - 64 : 0;
++			uint32_t y = fbcon_height > 96 ? fbcon_height - 96 : 0;
 +			for (uint32_t dy = 0; dy < 32; dy++) {
 +				volatile uint32_t *line = fbcon_base + (y + dy) * stride + x;
 +				for (uint32_t dx = 0; dx < 32; dx++) {
@@ -245,7 +265,7 @@ same boot_args handoff.
  #if HIBERNATION
  /**
   * Transitions the serial driver into a mode that can be run in the hibernation
-@@ -771,8 +973,29 @@
+@@ -771,8 +992,29 @@
  
  	soc_base = pe_arm_get_soc_base_phys();
  
@@ -276,3 +296,19 @@ same boot_args handoff.
  	}
  
  	PE_parse_boot_argn("disable-uart-irq", &disable_uart_irq, sizeof(disable_uart_irq));
+@@ -1006,6 +1248,15 @@
+ {
+ 	struct pe_serial_functions *fns = gPESF;
+ 
++	{
++		static int marked;
++		if (!marked && !force) {
++			marked = 1;
++			/* Red: uart_putc_options_ was reached, before any backend gate. */
++			fbcon_mark(fbcon_width > 96 ? fbcon_width - 96 : 0,
++			           fbcon_height > 64 ? fbcon_height - 64 : 0, 0xffff0000u);
++		}
++	}
+ 	while (fns != NULL) {
+ 		if (force || serial_do_transmit) {
+ 			while (!fns->transmit_ready()) {
