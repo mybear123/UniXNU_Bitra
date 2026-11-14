@@ -5,5 +5,10 @@ CONFIG_XNU_SOURCE_PTHREAD=y
 CONFIG_XNU_ARM_DT_PLATFORM=y
 CONFIG_XNU_ARMCPU=y
 CONFIG_XNU_CRYPTO_BOOTSTRAP="prelinked"
+# RAM root first: RamBlock is the block device the Data seed is published on. Without this
+# switch its archive is built but never linked (build-xnu-4k-baseline.sh only adds
+# libRamBlock.a when XNU_NATIVE_RAM_BLOCK=1), so the kernel had no storage at all.
+# It requires XNU_NATIVE_AES, which the arch profile already sets.
+CONFIG_XNU_NATIVE_RAM_BLOCK=y
 # CONFIG_XNU_NATIVE_UFS is not set
 # CONFIG_XNU_NATIVE_ADRENO is not set
