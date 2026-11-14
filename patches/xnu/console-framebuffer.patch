@@ -47,7 +47,7 @@ same boot_args handoff.
  kern_return_t serial_irq_enable(serial_device_t device);
 --- a/pexpert/arm/pe_serial.c
 +++ b/pexpert/arm/pe_serial.c
-@@ -697,6 +697,261 @@
+@@ -697,6 +697,266 @@
  	gPESF = fns;
  }
  
@@ -156,13 +156,16 @@ same boot_args handoff.
 +	if (c == '\n') {
 +		fbcon_col = 0;
 +		if (fbcon_row + 1 >= fbcon_rows) {
-+			/* Screen full: freeze on the last row instead of scrolling the reason away. */
 +			if (fbcon_panic_started) {
++				/* Freeze rather than scroll the reason off the top. */
 +				fbcon_panic_stop = 1;
++				return;
 +			}
-+			return;
++			/* Normal boot: wrap to the top and keep going. */
++			fbcon_row = 0;
++		} else {
++			fbcon_row++;
 +		}
-+		fbcon_row++;
 +		fbcon_clear_row(fbcon_row);
 +		return;
 +	}
@@ -170,11 +173,13 @@ same boot_args handoff.
 +		if (fbcon_row + 1 >= fbcon_rows) {
 +			if (fbcon_panic_started) {
 +				fbcon_panic_stop = 1;
++				return;
 +			}
-+			return;
++			fbcon_row = 0;
++		} else {
++			fbcon_row++;
 +		}
 +		fbcon_col = 0;
-+		fbcon_row++;
 +		fbcon_clear_row(fbcon_row);
 +	}
 +	fbcon_draw(c);
@@ -309,7 +314,7 @@ same boot_args handoff.
  #if HIBERNATION
  /**
   * Transitions the serial driver into a mode that can be run in the hibernation
-@@ -771,8 +1026,13 @@
+@@ -771,8 +1031,13 @@
  
  	soc_base = pe_arm_get_soc_base_phys();
  
