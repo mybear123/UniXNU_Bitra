@@ -10,12 +10,14 @@ the GOP framebuffer over in boot_args and PE_init_platform saves it in
 PE_state.video, so no device-tree node or firmware call is needed: glyphs from
 XNU's own iso_font are expanded straight into that buffer.
 
-Lines wrap to the top rather than scrolling, and the row after the cursor is
-kept clear so the newest output is the easiest to find.
+Measured on bitra: the screen turns the background colour, so the mapping does
+reach the scanned buffer, but no glyph appears. The clear therefore works while
+drawing does not, or nothing calls the drawing path. To separate those, init
+clears once and then draws one line itself. A visible line proves mapping and
+glyph rendering; a blank background means the caller is missing.
 
 The background is not black: a black clear cannot be told apart from a panel
-that lost signal. The one diagnostic line is printed after fns->init(), because
-the geometry is only set there.
+that lost signal.
 
 This backend is reached only when a serial boot argument carries
 SERIALMODE_OUTPUT (serial=3): without it osfmk/arm/arm_init.c never calls
@@ -38,7 +40,7 @@ Adapted from sing0626/UniXNU-marble, which does this for xnu-8796 on iOS
  kern_return_t serial_irq_enable(serial_device_t device);
 --- a/pexpert/arm/pe_serial.c
 +++ b/pexpert/arm/pe_serial.c
-@@ -697,6 +697,158 @@
+@@ -697,6 +697,183 @@
  	gPESF = fns;
  }
  
@@ -83,13 +85,38 @@ Adapted from sing0626/UniXNU-marble, which does this for xnu-8796 on iOS
 +}
 +
 +static void
++fbcon_transmit_data(uint8_t c);
++
++static void
 +fbcon_init(void)
 +{
++	static int cleared;
++
 +	fbcon_cols = fbcon_width / (8 * FBCON_SCALE);
 +	fbcon_rows = fbcon_height / (16 * FBCON_SCALE);
 +	fbcon_col = fbcon_row = 0;
++	/*
++	 * Clear once. serial_init can run more than once, and a second clear would
++	 * erase whatever the console has already printed.
++	 */
++	if (cleared) {
++		return;
++	}
++	cleared = 1;
 +	for (uint32_t r = 0; r < fbcon_rows; r++) {
 +		fbcon_clear_row(r);
++	}
++	/*
++	 * Self-test: draw one line here, so that "the mapping reaches the scanned
++	 * buffer" and "glyph rendering works" are proved without depending on the
++	 * kernel routing a kprintf to this backend.
++	 */
++	{
++		const char *self = "FBCON SELFTEST OK";
++		while (*self) {
++			fbcon_transmit_data((uint8_t)*self);
++			self++;
++		}
 +	}
 +}
 +
@@ -197,7 +224,7 @@ Adapted from sing0626/UniXNU-marble, which does this for xnu-8796 on iOS
  #if HIBERNATION
  /**
   * Transitions the serial driver into a mode that can be run in the hibernation
-@@ -771,8 +923,29 @@
+@@ -771,8 +948,29 @@
  
  	soc_base = pe_arm_get_soc_base_phys();
  
