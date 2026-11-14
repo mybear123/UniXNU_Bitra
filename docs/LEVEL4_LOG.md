@@ -204,3 +204,27 @@ The probe now draws the state line on both calls and tags it with the call numbe
 
 Only `#2` can distinguish `C1` (still video, so `serial=3` was not applied) from `C0`
 (serial selected) and `E1` (enabled) from `E0`.
+
+## 2026-11-15 — `#2C1S1E0`: serial=3 had no effect
+
+Two readings from the vertical centre of the panel, with the entry probe disabled:
+
+```
+#1C1S1E0 OK
+#2C1S1E0 OK
+```
+
+`#2` is the informative one: it is drawn on the second `serial_init`, which
+`arm_init.c` calls after `switch_to_serial_console()` and `PE_init_printf()`. At that point
+`cons_ops_index` is still 1 (`VC_CONS_OPS`) and `serial_console_enabled` is still 0.
+So the console was never switched to serial and every `kprintf` went to the video console.
+`serial_do_transmit` is 1, so the transmit gate was open and is not the problem.
+
+The white square in the corner was a false positive: `fbcon_report()` draws through
+`fbcon_transmit_data`, and at that moment `fbcon_in_selftest` had been cleared, so the report
+tripped its own detector. A `fbcon_reporting` flag now excludes it. That square never proved
+an external character arrived.
+
+Consequence: the question is no longer "why is the backend not drawing" but "why did
+`PE_parse_boot_argn("serial")` not see the argument". The next build prints the string
+`PE_boot_args()` returns, which is exactly what the parser reads, beside the state line.

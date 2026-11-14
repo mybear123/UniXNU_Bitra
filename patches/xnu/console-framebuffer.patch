@@ -9,25 +9,26 @@ firmware call is needed: glyphs from XNU's own iso_font are expanded into that b
 
 Measured on bitra: init turns the screen its background colour and draws its own self-test
 line, so the mapping reaches the scanned buffer and glyph rendering works. No kernel console
-output appears and no character reaches this backend.
+output appears. The second serial_init, which runs after switch_to_serial_console() and
+PE_init_printf(), reports cons_ops_index = 1 and serial_console_enabled = 0, so the console
+was never switched and serial=3 had no effect.
 
-serial_init runs twice. The first call happens before switch_to_serial_console() and
-PE_init_printf(), so routing there still holds its initial values and says nothing; the
-second call, from arm_init.c after PE_init_printf(), sees the settled state. The state line is
-drawn on both, tagged with the call number and placed at the vertical centre of the panel,
-because this is a punched-hole rounded-corner screen where the top rows are not reliably
-visible:
+The report therefore also prints the command line PE_boot_args() returns, because that is
+exactly the string PE_parse_boot_argn reads. The panel is punched-hole with rounded corners,
+so the lines sit at the vertical centre and one row apart.
 
+Diagnostics:
   #<n>  init call number
   C<d>  cons_ops_index   0 = serial, 1 = video
   S<d>  serial_do_transmit
   E<d>  serial_console_enabled
+  [...] the kernel's command line
 
 The background is not black: a black clear cannot be told apart from a panel that lost
-signal. init clears only once.
+signal. init clears only once. The backend does not count its own report or self-test as
+received console output.
 
-Reached only when a serial boot argument carries SERIALMODE_OUTPUT (serial=3): without it
-osfmk/arm/arm_init.c never calls switch_to_serial_console().
+Reached only when a serial boot argument carries SERIALMODE_OUTPUT (serial=3).
 
 Adapted from sing0626/UniXNU-marble, which does this for xnu-8796 on iOS 16.7.16 with the
 same boot_args handoff.
@@ -46,7 +47,7 @@ same boot_args handoff.
  kern_return_t serial_irq_enable(serial_device_t device);
 --- a/pexpert/arm/pe_serial.c
 +++ b/pexpert/arm/pe_serial.c
-@@ -697,6 +697,265 @@
+@@ -697,6 +697,289 @@
  	gPESF = fns;
  }
  
@@ -96,6 +97,11 @@ same boot_args handoff.
 +extern uint32_t cons_ops_index;
 +extern bool serial_console_enabled;
 +
++/* Set while fbcon_init draws its self-test, so that call is not counted as console output. */
++static int fbcon_in_selftest;
++/* Set while fbcon_report draws, so its own characters are not counted as console output. */
++static int fbcon_reporting;
++
 +/*
 + * Report the console routing state on the framebuffer itself. Only reached when this file
 + * runs, so it also proves which code path is live.
@@ -111,6 +117,7 @@ same boot_args handoff.
 +	int n = 0;
 +
 +	calls++;
++	fbcon_reporting = 1;
 +	text[n++] = '#';
 +	text[n++] = (char)('0' + (calls % 10));
 +	text[n++] = 'C';
@@ -141,10 +148,28 @@ same boot_args handoff.
 +	for (int i = 0; i < n; i++) {
 +		fbcon_transmit_data((uint8_t)text[i]);
 +	}
++
++	/*
++	 * The state line alone cannot say why serial=3 had no effect. Print the command line
++	 * the kernel really received; PE_parse_boot_argn reads exactly this string.
++	 */
++	{
++		const char *args = PE_boot_args();
++		int shown = 0;
++
++		fbcon_col = 0;
++		fbcon_row = (fbcon_row + 1 < fbcon_rows) ? fbcon_row + 1 : fbcon_row;
++		fbcon_transmit_data((uint8_t)'[');
++		while (args != NULL && *args != 0 && shown < 40) {
++			fbcon_transmit_data((uint8_t)*args);
++			args++;
++			shown++;
++		}
++		fbcon_transmit_data((uint8_t)']');
++	}
++	fbcon_reporting = 0;
 +}
 +
-+/* Set while fbcon_init draws its self-test, so that call is not counted as console output. */
-+static int fbcon_in_selftest;
 +/*
 + * Set by the first character that arrives from outside the self-test. A white square is
 + * painted then, which answers the only question left: does any kernel console output reach
@@ -203,7 +228,7 @@ same boot_args handoff.
 +static void
 +fbcon_transmit_data(uint8_t c)
 +{
-+	if (!fbcon_in_selftest && !fbcon_heartbeat) {
++	if (!fbcon_in_selftest && !fbcon_reporting && !fbcon_heartbeat) {
 +		fbcon_heartbeat = 1;
 +		if (fbcon_base != NULL && fbcon_width > 0 && fbcon_rows > 0) {
 +			uint32_t stride = fbcon_stride / 4;
@@ -312,7 +337,7 @@ same boot_args handoff.
  #if HIBERNATION
  /**
   * Transitions the serial driver into a mode that can be run in the hibernation
-@@ -771,8 +1030,29 @@
+@@ -771,8 +1054,29 @@
  
  	soc_base = pe_arm_get_soc_base_phys();
  
@@ -343,7 +368,7 @@ same boot_args handoff.
  	}
  
  	PE_parse_boot_argn("disable-uart-irq", &disable_uart_irq, sizeof(disable_uart_irq));
-@@ -1004,8 +1284,24 @@
+@@ -1004,8 +1308,24 @@
  static
  uart_putc_options_(char c, bool poll, bool force)
  {
