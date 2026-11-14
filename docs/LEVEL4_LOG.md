@@ -345,3 +345,36 @@ args = "-v serial=3 debug=0x14e -enable_kprintf_spam"
 This closes the console investigation. Earlier conclusions that blamed the backend, the
 routing, or the boot argument were all wrong: the backend works (the self-test and the state
 line are drawn by it), the routing now works, and the argument was always correct.
+
+## 2026-11-15 — console works end to end
+
+Panel output:
+
+```
+kprintf initialized
+Serial mode specified: 00000003
+```
+
+Those are the two `kprintf` calls immediately around the console switch in
+`osfmk/arm/arm_init.c`, so the whole path is live: framebuffer mapping, glyph rendering,
+console routing, transmit gate, argument parsing and the kprintf gate.
+
+The white square in the corner is now genuine: it is painted by the first character that
+arrives from outside the backend's own diagnostics, which is this output.
+
+## What actually mattered
+
+| Change | Effect |
+| --- | --- |
+| framebuffer backend (`pe_serial.c`) | gives kprintf somewhere to draw |
+| direct routing (`serial_console_enabled`, `cons_ops_index`) | skips the gated `switch_to_serial_console()` |
+| `-enable_kprintf_spam` | clears `disable_kprintf_output`, without which kprintf returns immediately |
+
+The third one was the last and least obvious: a DEVELOPMENT kernel ships with
+`disable_kprintf_output = true`, so every earlier attempt had a correct backend, correct
+routing and no output at all.
+
+## Cleanup
+
+All diagnostics are removed from the patch: no state report, no self-test line, no heartbeat
+square, no tick. What remains is the backend, the routing and a one-shot clear.

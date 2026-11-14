@@ -1,22 +1,23 @@
-Subject: [PATCH] arm: draw kprintf on the boot framebuffer when there is no UART
+Subject: [PATCH] arm: framebuffer console for boards with no debug UART
 
-bitra has no usable debug UART, and UniXNU documents kernel logs as serial-only, so without
-one the kernel is silent once it takes over.
+bitra has no usable debug UART, and UniXNU documents kernel logs as serial-only, so the
+kernel is silent once it takes over.
 
-Install a framebuffer backend for the serial console. DarwinBoot hands the GOP framebuffer
+Register a framebuffer backend as the serial console. DarwinBoot hands the GOP framebuffer
 over in boot_args and PE_init_platform saves it in PE_state.video, so no device-tree node or
 firmware call is needed: glyphs from XNU's own iso_font are expanded into that buffer.
+kprintf reaches it through PE_kputc -> serial_putc_crlf -> uart_putc and through
+console_write -> cons_ops[SERIAL_CONS_OPS], so one mapping serves both paths.
 
-The console is then routed here directly, by setting serial_console_enabled and
-cons_ops_index, because a board with no UART has no other console and
-switch_to_serial_console() only acts when that flag is already set. Measured before this
-change: PE_boot_args() returned the expected "-v serial=3 debug=0x14e" and this file's own
-PE_parse_boot_argn("serial") returned 1 with value 3, yet cons_ops_index was still 1 and
-serial_console_enabled still 0 at the second serial_init, so kprintf stayed on the video
-console.
+The console is routed here directly (serial_console_enabled and cons_ops_index) because a
+board with no UART has no other console and switch_to_serial_console() only acts when that
+flag is already set.
 
-The background is not black: a black clear cannot be told apart from a panel that lost
-signal. init clears only once, and the backend does not count its own output.
+Also required, and not obvious from the source: a DEVELOPMENT build leaves
+disable_kprintf_output = true, and kprintf() returns immediately while it is set. The board
+runs with -enable_kprintf_spam, which pexpert/arm/pe_kprintf.c accepts to clear it. Without
+that argument the backend, the routing and the transmit gate are all correct and no character
+is ever produced — measured on bitra as D0K1 with everything else in place.
 
 Adapted from sing0626/UniXNU-marble, which does this for xnu-8796 on iOS 16.7.16 with the
 same boot_args handoff.
@@ -35,24 +36,34 @@ same boot_args handoff.
  kern_return_t serial_irq_enable(serial_device_t device);
 --- a/pexpert/arm/pe_serial.c
 +++ b/pexpert/arm/pe_serial.c
-@@ -697,6 +697,313 @@
+@@ -697,6 +697,171 @@
  	gPESF = fns;
  }
  
 +/*****************************************************************************/
 +
 +/*
-+ * Framebuffer "serial" for boards with no usable UART. kprintf output is drawn
-+ * onto the framebuffer DarwinBoot passed in boot_args, which PE_init_platform
-+ * saved in PE_state.video. Lines wrap back to the top instead of scrolling, and
-+ * the row after the cursor is kept blank so the newest output is easy to find.
++ * Framebuffer console for boards with no usable debug UART.
++ *
++ * kprintf() reaches this through PE_kputc -> serial_putc_crlf -> uart_putc, and through
++ * console_write -> cons_ops[SERIAL_CONS_OPS]. Both end in the transmit_data callback
++ * registered here, so one mapping serves the whole console.
++ *
++ * The buffer is the one DarwinBoot handed over in boot_args, which PE_init_platform saved in
++ * PE_state.video; no device-tree node or firmware call is involved. Glyphs come from XNU's own
++ * iso_font. Lines wrap to the top instead of scrolling, and the row after the cursor is kept
++ * clear so the newest output is the easiest to find.
 + */
 +
++#include <console/serial_protos.h>
++
 +extern unsigned char iso_font[256 * 16];
++extern uint32_t cons_ops_index;
++extern bool serial_console_enabled;
 +
 +#define FBCON_SCALE     2
 +#define FBCON_FG        0xffffffffu
-+/* Not black: a black clear is indistinguishable from a panel that lost signal. */
++/* Not black: a black clear cannot be told apart from a panel that lost signal. */
 +#define FBCON_BG        0xff104080u
 +
 +static volatile uint32_t *fbcon_base;
@@ -79,150 +90,6 @@ same boot_args handoff.
 +	fbcon_clear_row((fbcon_row + 1) % fbcon_rows);
 +}
 +
-+static void
-+fbcon_transmit_data(uint8_t c);
-+
-+#include <console/serial_protos.h>
-+
-+extern uint32_t cons_ops_index;
-+extern bool serial_console_enabled;
-+
-+/* Set while fbcon_init draws its self-test, so that call is not counted as console output. */
-+static int fbcon_in_selftest;
-+/* Set while fbcon_report draws, so its own characters are not counted as console output. */
-+static int fbcon_reporting;
-+
-+/*
-+ * Report the console routing state on the framebuffer itself. Only reached when this file
-+ * runs, so it also proves which code path is live.
-+ *   c<digit>  cons_ops_index   0 = serial, 1 = video
-+ *   s<digit>  serial_do_transmit
-+ *   e<digit>  serial_console_enabled
-+ */
-+static void
-+fbcon_report(void)
-+{
-+	static char text[24];
-+	static int calls;
-+	int n = 0;
-+
-+	calls++;
-+	fbcon_reporting = 1;
-+	text[n++] = '#';
-+	text[n++] = (char)('0' + (calls % 10));
-+	text[n++] = 'C';
-+	text[n++] = (char)('0' + (cons_ops_index % 10));
-+	text[n++] = 'S';
-+	text[n++] = (char)('0' + ((serial_do_transmit ? 1 : 0) % 10));
-+	text[n++] = 'E';
-+	text[n++] = (char)('0' + ((serial_console_enabled ? 1 : 0) % 10));
-+	text[n++] = ' ';
-+	text[n++] = 'O';
-+	text[n++] = 'K';
-+	text[n]   = 0;
-+
-+	if (fbcon_base == NULL || fbcon_rows < 2) {
-+		return;
-+	}
-+	/*
-+	 * Middle of the panel: this is a punched-hole, rounded-corner phone, so the top rows --
-+	 * and the last rows near the bottom curve -- are not reliably visible. The two reports
-+	 * take consecutive rows so they never overwrite each other.
-+	 */
-+	fbcon_col = 0;
-+	fbcon_row = fbcon_rows / 2;
-+	if (fbcon_row + 1 >= fbcon_rows) {
-+		fbcon_row = (fbcon_rows > 4) ? fbcon_rows / 4 : 0;
-+	}
-+	fbcon_row += (calls > 1) ? 2 : 0;
-+	if (fbcon_row + 2 >= fbcon_rows) {
-+		fbcon_row = (fbcon_rows > 6) ? 1 : 0;
-+	}
-+	for (int i = 0; i < n; i++) {
-+		fbcon_transmit_data((uint8_t)text[i]);
-+	}
-+
-+	/*
-+	 * The state line alone cannot say why serial=3 had no effect. Print the command line
-+	 * the kernel really received; PE_parse_boot_argn reads exactly this string.
-+	 */
-+	{
-+		const char *args = PE_boot_args();
-+		int shown = 0;
-+		/*
-+		 * Run the same parse arm_init.c runs and print its result, so "the string is right
-+		 * but the parser said no" and "the parser said yes" are distinguishable.
-+		 */
-+		uint32_t parsed = 0;
-+		boolean_t found = PE_parse_boot_argn("serial", &parsed, sizeof(parsed));
-+
-+		fbcon_col = 0;
-+		fbcon_row = (fbcon_row + 1 < fbcon_rows) ? fbcon_row + 1 : fbcon_row;
-+		fbcon_transmit_data((uint8_t)'R');
-+		fbcon_transmit_data((uint8_t)(found ? '1' : '0'));
-+		fbcon_transmit_data((uint8_t)('0' + (int)(parsed & 0xf)));
-+		fbcon_transmit_data((uint8_t)' ');
-+		shown = 0;
-+		fbcon_transmit_data((uint8_t)'[');
-+		while (args != NULL && *args != 0 && shown < 40) {
-+			fbcon_transmit_data((uint8_t)*args);
-+			args++;
-+			shown++;
-+		}
-+		fbcon_transmit_data((uint8_t)']');
-+	}
-+	fbcon_reporting = 0;
-+}
-+
-+/*
-+ * Set by the first character that arrives from outside the self-test. A white square is
-+ * painted then, which answers the only question left: does any kernel console output reach
-+ * this backend at all?
-+ */
-+static int fbcon_heartbeat;
-+
-+static void
-+fbcon_init(void)
-+{
-+	static int cleared;
-+
-+	fbcon_cols = fbcon_width / (8 * FBCON_SCALE);
-+	fbcon_rows = fbcon_height / (16 * FBCON_SCALE);
-+	fbcon_col = fbcon_row = 0;
-+	/*
-+	 * Clear once. serial_init can run more than once, and a second clear would
-+	 * erase whatever the console has already printed.
-+	 */
-+	if (cleared) {
-+		/*
-+		 * Second serial_init, after switch_to_serial_console() and PE_init_printf():
-+		 * report here, because only now is the console routing settled.
-+		 */
-+		fbcon_report();
-+		return;
-+	}
-+	cleared = 1;
-+	for (uint32_t r = 0; r < fbcon_rows; r++) {
-+		fbcon_clear_row(r);
-+	}
-+	/*
-+	 * Self-test: draw one line here, so that "the mapping reaches the scanned
-+	 * buffer" and "glyph rendering works" are proved without depending on the
-+	 * kernel routing a kprintf to this backend.
-+	 */
-+	{
-+		const char *self = "FBCON SELFTEST OK";
-+		fbcon_in_selftest = 1;
-+		while (*self) {
-+			fbcon_transmit_data((uint8_t)*self);
-+			self++;
-+		}
-+		fbcon_in_selftest = 0;
-+	}
-+	/* Unconditional: this line appears whenever fbcon_init runs at all. */
-+	fbcon_report();
-+}
-+
 +static unsigned int
 +fbcon_transmit_ready(void)
 +{
@@ -232,20 +99,6 @@ same boot_args handoff.
 +static void
 +fbcon_transmit_data(uint8_t c)
 +{
-+	if (!fbcon_in_selftest && !fbcon_reporting && !fbcon_heartbeat) {
-+		fbcon_heartbeat = 1;
-+		if (fbcon_base != NULL && fbcon_width > 0 && fbcon_rows > 0) {
-+			uint32_t stride = fbcon_stride / 4;
-+			uint32_t x = fbcon_width > 64 ? fbcon_width - 64 : 0;
-+			uint32_t y = fbcon_height > 96 ? fbcon_height - 96 : 0;
-+			for (uint32_t dy = 0; dy < 32; dy++) {
-+				volatile uint32_t *line = fbcon_base + (y + dy) * stride + x;
-+				for (uint32_t dx = 0; dx < 32; dx++) {
-+					line[dx] = FBCON_FG;
-+				}
-+			}
-+		}
-+	}
 +	if (c == '\r') {
 +		fbcon_col = 0;
 +		return;
@@ -285,6 +138,27 @@ same boot_args handoff.
 +	return 0;
 +}
 +
++static void
++fbcon_init(void)
++{
++	static int cleared;
++
++	fbcon_cols = fbcon_width / (8 * FBCON_SCALE);
++	fbcon_rows = fbcon_height / (16 * FBCON_SCALE);
++	fbcon_col = fbcon_row = 0;
++	/*
++	 * Clear once: serial_init is called more than once, and a second clear would erase what
++	 * the console has already printed.
++	 */
++	if (cleared) {
++		return;
++	}
++	cleared = 1;
++	for (uint32_t r = 0; r < fbcon_rows; r++) {
++		fbcon_clear_row(r);
++	}
++}
++
 +static struct pe_serial_functions fbcon_serial_functions =
 +{
 +	.init = fbcon_init,
@@ -295,44 +169,11 @@ same boot_args handoff.
 +	.device = SERIAL_FBCON
 +};
 +
-+static int
-+fbcon_map_and_register(uint64_t phys, uint64_t map_size)
-+{
-+	uint64_t need;
-+
-+	if (!fbcon_width || !fbcon_height || fbcon_stride < fbcon_width * 4) {
-+		return 0;
-+	}
-+	if (fbcon_stride > 0xffffffffu / fbcon_height) {
-+		return 0;
-+	}
-+	need = (uint64_t)fbcon_stride * fbcon_height;
-+	if (phys == 0 || map_size < need) {
-+		return 0;
-+	}
-+	fbcon_base = (volatile uint32_t *)ml_io_map_wcomb(phys, map_size);
-+	if (fbcon_base == NULL) {
-+		return 0;
-+	}
-+	register_serial_functions(&fbcon_serial_functions);
-+	/*
-+	 * This board has no UART, so the framebuffer is the only console there is. Route the
-+	 * console here directly: switch_to_serial_console() only takes effect when
-+	 * serial_console_enabled is already set, and the arm boot path reaches that decision
-+	 * after this point. Setting both keeps later switches from moving it away.
-+	 */
-+	serial_console_enabled = TRUE;
-+	cons_ops_index = SERIAL_CONS_OPS;
-+	return 1;
-+}
-+
 +static void
 +fbcon_probe(void)
 +{
-+	/*
-+	 * Take the geometry from boot_args, which DarwinBoot filled from GOP and
-+	 * PE_init_platform already saved. No device-tree node is needed.
-+	 */
++	uint64_t need;
++
 +	if (PE_state.video.v_baseAddr == 0 || PE_state.video.v_depth < 32) {
 +		return;
 +	}
@@ -343,13 +184,31 @@ same boot_args handoff.
 +	fbcon_width = (uint32_t)PE_state.video.v_width;
 +	fbcon_height = (uint32_t)PE_state.video.v_height;
 +	fbcon_stride = (uint32_t)PE_state.video.v_rowBytes;
-+	(void)fbcon_map_and_register(PE_state.video.v_baseAddr, (uint64_t)fbcon_stride * fbcon_height);
++	if (!fbcon_width || !fbcon_height || fbcon_stride < fbcon_width * 4) {
++		return;
++	}
++	if (fbcon_stride > 0xffffffffu / fbcon_height) {
++		return;
++	}
++	need = (uint64_t)fbcon_stride * fbcon_height;
++	fbcon_base = (volatile uint32_t *)ml_io_map_wcomb(PE_state.video.v_baseAddr, need);
++	if (fbcon_base == NULL) {
++		return;
++	}
++	register_serial_functions(&fbcon_serial_functions);
++	/*
++	 * A board with no UART has no other console, so route the console here directly.
++	 * switch_to_serial_console() only acts when serial_console_enabled is already set,
++	 * which the arm boot path decides after this point.
++	 */
++	serial_console_enabled = TRUE;
++	cons_ops_index = SERIAL_CONS_OPS;
 +}
 +
  #if HIBERNATION
  /**
   * Transitions the serial driver into a mode that can be run in the hibernation
-@@ -771,8 +1078,29 @@
+@@ -771,8 +936,13 @@
  
  	soc_base = pe_arm_get_soc_base_phys();
  
@@ -357,51 +216,10 @@ same boot_args handoff.
  	if (soc_base == 0) {
 -		return 0;
 +		/*
-+		 * No UART on this board: the console is the framebuffer, if it came
-+		 * through. Without either there is no way to report anything.
++		 * No UART: the framebuffer is the console. Without a registered backend there is
++		 * no way to report anything at all.
 +		 */
-+		if (gPESF == NULL) {
-+			return 0;
-+		}
-+		fns = gPESF;
-+		while (fns != NULL) {
-+			serial_do_transmit = 1;
-+			fns->init();
-+			fns = fns->next;
-+		}
-+		uart_initted = true;
-+		/*
-+		 * Prove the framebuffer path itself works, independently of how the
-+		 * kernel routes printf: this goes straight to every registered backend.
-+		 */
-+		/* After init(): fbcon_cols and fbcon_rows are only set there. */
-+		uart_sends_force_poll("BITRA FBCON: no UART, framebuffer console active\n");
-+		return 1;
++		return (gPESF != NULL) ? 1 : 0;
  	}
  
  	PE_parse_boot_argn("disable-uart-irq", &disable_uart_irq, sizeof(disable_uart_irq));
-@@ -1004,8 +1332,24 @@
- static
- uart_putc_options_(char c, bool poll, bool force)
- {
-+	{
-+		static int reported_entry;
-+		if (!reported_entry) {
-+			reported_entry = 1;
-+			fbcon_report();
-+		}
-+	}
-+
- 	struct pe_serial_functions *fns = gPESF;
- 
-+	{
-+		static int reported;
-+		if (!reported && !force) {
-+			reported = 1;
-+			/* The funnel was entered: report the state that decides the outcome. */
-+			fbcon_report();
-+		}
-+	}
- 	while (fns != NULL) {
- 		if (force || serial_do_transmit) {
- 			while (!fns->transmit_ready()) {
