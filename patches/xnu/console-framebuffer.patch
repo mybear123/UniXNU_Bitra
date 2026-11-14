@@ -7,23 +7,13 @@ Install a framebuffer backend for the serial console. DarwinBoot hands the GOP f
 over in boot_args and PE_init_platform saves it in PE_state.video, so no device-tree node or
 firmware call is needed: glyphs from XNU's own iso_font are expanded into that buffer.
 
-Measured on bitra: init turns the screen its background colour, draws a self-test line, and
-PE_boot_args() returns the expected "-v serial=3 debug=0x14e". The second serial_init, which
-runs after switch_to_serial_console() and PE_init_printf(), still reports cons_ops_index = 1
-and serial_console_enabled = 0. The command line is therefore reaching the kernel intact, and
-the question is whether the parser accepts it.
-
-So the report also runs PE_parse_boot_argn("serial") itself and prints the result:
-
-  #<n>       init call number
-  C<d>       cons_ops_index   0 = serial, 1 = video
-  S<d>       serial_do_transmit
-  E<d>       serial_console_enabled
-  R<found><value>  this file's own PE_parse_boot_argn("serial") result
-  [...]      the command line PE_boot_args() returns
-
-The panel is punched-hole with rounded corners, so the lines sit at the vertical centre, and
-each report occupies two rows so the two do not overwrite each other.
+The console is then routed here directly, by setting serial_console_enabled and
+cons_ops_index, because a board with no UART has no other console and
+switch_to_serial_console() only acts when that flag is already set. Measured before this
+change: PE_boot_args() returned the expected "-v serial=3 debug=0x14e" and this file's own
+PE_parse_boot_argn("serial") returned 1 with value 3, yet cons_ops_index was still 1 and
+serial_console_enabled still 0 at the second serial_init, so kprintf stayed on the video
+console.
 
 The background is not black: a black clear cannot be told apart from a panel that lost
 signal. init clears only once, and the backend does not count its own output.
@@ -45,7 +35,7 @@ same boot_args handoff.
  kern_return_t serial_irq_enable(serial_device_t device);
 --- a/pexpert/arm/pe_serial.c
 +++ b/pexpert/arm/pe_serial.c
-@@ -697,6 +697,303 @@
+@@ -697,6 +697,313 @@
  	gPESF = fns;
  }
  
@@ -91,6 +81,8 @@ same boot_args handoff.
 +
 +static void
 +fbcon_transmit_data(uint8_t c);
++
++#include <console/serial_protos.h>
 +
 +extern uint32_t cons_ops_index;
 +extern bool serial_console_enabled;
@@ -323,6 +315,14 @@ same boot_args handoff.
 +		return 0;
 +	}
 +	register_serial_functions(&fbcon_serial_functions);
++	/*
++	 * This board has no UART, so the framebuffer is the only console there is. Route the
++	 * console here directly: switch_to_serial_console() only takes effect when
++	 * serial_console_enabled is already set, and the arm boot path reaches that decision
++	 * after this point. Setting both keeps later switches from moving it away.
++	 */
++	serial_console_enabled = TRUE;
++	cons_ops_index = SERIAL_CONS_OPS;
 +	return 1;
 +}
 +
@@ -349,7 +349,7 @@ same boot_args handoff.
  #if HIBERNATION
  /**
   * Transitions the serial driver into a mode that can be run in the hibernation
-@@ -771,8 +1068,29 @@
+@@ -771,8 +1078,29 @@
  
  	soc_base = pe_arm_get_soc_base_phys();
  
@@ -380,7 +380,7 @@ same boot_args handoff.
  	}
  
  	PE_parse_boot_argn("disable-uart-irq", &disable_uart_irq, sizeof(disable_uart_irq));
-@@ -1004,8 +1322,24 @@
+@@ -1004,8 +1332,24 @@
  static
  uart_putc_options_(char c, bool poll, bool force)
  {

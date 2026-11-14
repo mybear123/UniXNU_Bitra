@@ -260,3 +260,36 @@ in this tree calls, so the switch was never undone — it never happened. That m
 Which leaves exactly two causes: `PE_parse_boot_argn("serial")` returned false, or
 `serial_exists` was 0. The next build runs the same parse from this file and prints
 `R<found><value>`, separating those two.
+
+## 2026-11-15 — parser is fine; the console is routed directly
+
+Panel reading at the vertical centre:
+
+```
+#1C1S1E0 OK
+R13 [-v serial=3 debug=0x14e]
+#2C1S1E0 OK
+R13 [-v serial=3 debug=0x14e]
+```
+
+`R13` is this file running `PE_parse_boot_argn("serial")` itself: it returned 1 (found) with
+value 3, which is `SERIALMODE_OUTPUT | SERIALMODE_INPUT`. The command line is intact and the
+parser accepts it. Both earlier hypotheses — a broken handoff and a rejected argument — are
+now measured false.
+
+Yet `C1S1E0` persists at the second `serial_init`, and nothing in the tree calls
+`switch_to_video_console()`, so the switch never happened rather than being undone. The
+remaining cause is `serial_exists == 0` from the first `serial_init`, or the assignment not
+landing.
+
+Rather than keep instrumenting that, the console is now routed directly from
+`fbcon_map_and_register()`:
+
+```c
+serial_console_enabled = TRUE;
+cons_ops_index = SERIAL_CONS_OPS;
+```
+
+This is the correct behaviour for a board with no UART: the framebuffer is the only console
+there is, and `switch_to_serial_console()` deliberately does nothing unless that flag is
+already set. Setting both here also means later switches cannot move output off the panel.
