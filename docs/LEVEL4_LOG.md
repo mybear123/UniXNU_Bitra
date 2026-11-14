@@ -102,3 +102,20 @@ registered). Both branches now return 1.
 Fix: `kernel_args = ["-v", "serial=3", "debug=0x14e"]`, the early-output combination from
 https://unixnu.com/zh/xnu/boot-arguments (serial=3 selects the serial console; debug=0x14e is
 the recommended early mask).
+
+## 2026-11-15 — a verification step silently reverted the console patch
+
+`scripts/unixnu/patches.py` re-applies the series only when the recorded signature changes:
+the XNU revision plus each patch file's SHA-256. Checking a patch with
+`git apply --check` was safe, but a `git checkout -- pexpert/arm/pe_serial.c
+pexpert/pexpert/arm/protos.h` run to restore the tree afterwards left the working files
+clean while `xnu-inputs.json` still recorded the same signature. The next build therefore
+skipped patching and produced a kernel with no `fbcon` symbol at all — measured: `kernel.macho`
+held 0 matches for `fbcon` while the patch file listed 47 uses.
+
+Recovery: apply the patch to `.cache/xnu-work` by hand before building, or delete
+`out/<device>/<profile>/<config>/xnu-inputs.json` to force a clean re-prepare. Never
+`git checkout` inside `.cache/xnu-work` while the stamp remains valid.
+
+Note that a patch edit does force a re-prepare (the SHA changes); only discarding its effect
+without touching the file is the silent case.
