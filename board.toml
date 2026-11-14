@@ -198,6 +198,20 @@ kernel_args = ["-v", "serial=3", "debug=0x14e", "-enable_kprintf_spam", "amfi_ge
 # The Qualcomm SoC ID of SM8250 (356), from qcom,msm-id = <0x164 0x20001> in the board's DTB.
 chip_id = "164"
 
+# Properties iBoot normally publishes and AppleImage4 reads. Without them the prelinked
+# AppleImage4 panics during mac_policy_initmach with "failed to get mix-n-match policy";
+# measured on bitra 2026-11-15 at that exact message, with amfi_get_out_of_my_way=1 having no
+# effect because the panic is in the image validator, not in AMFI.
+#
+# The same gap and the same fix are recorded for nx769j (docs/devices/nx769j-xwsjjctz.md):
+# "/chosen/mix-n-match-prevention-status and its related u32 properties,
+# /chosen/boot-manifest-hash and /chosen/manifest-properties/BNCH. The two hashes are fixed
+# values because no signed manifest chain exists on this boot."
+#
+# Strict no-mixing is the policy the other development boot sets use (dodge.md). The
+# manifest hash is an opaque bring-up identity, SHA-384 of a fixed string, not an owner
+# signature; replace it when a real signed chain exists.
+
 # The kernel window is 256 MiB (WINDOW_SIZE in DarwinBoot.c) and the property's validator
 # refuses anything smaller. A single 256 MiB run cannot be satisfied here: measured
 # 2026-11-14, a 16 MiB AllocatePages returns at once (0x81400000) while 32 MiB never does.
@@ -218,3 +232,10 @@ unixnu = "../UniXNU"
 
 [package.defconfig]
 "ios-16.5-20F66" = "bitra_defconfig"
+
+[adt.chosen]
+u32 = { mix-n-match-prevention-status = 1, "security-domain" = 1, "production-status" = 0 }
+bytes = { boot-manifest-hash = "ac4d75ac6120deba5b0cac3ed8f4814e1f4cfb1b63a022c8e4265e86fda845e040746aefc3b50d081582d11696271ab9" }
+
+[adt.chosen.manifest-properties]
+bytes = { BNCH = "0000000000000000000000000000000000000000000000000000000000000000" }
