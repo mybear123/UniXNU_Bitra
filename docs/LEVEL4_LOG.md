@@ -180,3 +180,27 @@ backend. Two marks now separate the possibilities:
 Red without white: `serial_do_transmit` is 0 or `gPESF` does not contain the backend.
 Neither mark: console output never reaches the funnel, so the console is still the video one
 (`cons_ops_index != SERIAL_CONS_OPS`) and `serial=3` was not applied.
+
+## 2026-11-15 — `C1S1E0` is not yet a conclusion
+
+Measured on hardware: the state line read `C1S1E0`.
+
+That reading was taken on the **first** `serial_init`, which runs before
+`switch_to_serial_console()` and before `PE_init_printf()`. At that moment
+`cons_ops_index` still holds its initial `VC_CONS_OPS` (1) and
+`serial_console_enabled` still holds its initial `false`, so `C1S1E0` is what the code
+predicts for that instant regardless of whether routing ever works. It carries no information
+about the final state.
+
+`serial_do_transmit` read 1, which does say the transmit gate is open — the one thing that
+*did* have its final value at that point.
+
+The probe now draws the state line on both calls and tags it with the call number:
+
+| Marker | When | Value of the reading |
+| --- | --- | --- |
+| `#1C1S1E0` | first `serial_init`, inside it | initial values, uninformative |
+| `#2...` | second `serial_init`, after `PE_init_printf()` | settled routing |
+
+Only `#2` can distinguish `C1` (still video, so `serial=3` was not applied) from `C0`
+(serial selected) and `E1` (enabled) from `E0`.

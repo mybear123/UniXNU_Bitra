@@ -8,14 +8,21 @@ over in boot_args and PE_init_platform saves it in PE_state.video, so no device-
 firmware call is needed: glyphs from XNU's own iso_font are expanded into that buffer.
 
 Measured on bitra: init turns the screen its background colour and draws its own self-test
-line, so the mapping reaches the scanned buffer and glyph rendering works. No kprintf text
-appears, and no character reaches the backend, so two marks locate the gate: a red square is
-painted the first time uart_putc_options_ is entered (console output exists at all), and a
-white square the first time the backend receives a character outside the self-test (the
-serial gate passed).
+line, so the mapping reaches the scanned buffer and glyph rendering works. No kernel console
+output appears and no character reaches this backend.
+
+serial_init runs twice. The first call happens inside it, before switch_to_serial_console()
+and PE_init_printf(), so routing there is still unset; the second call, from
+arm_init.c after PE_init_printf(), sees the settled state. The state line is therefore drawn
+on both, tagged with the call number:
+
+  #<n>  init call number
+  C<d>  cons_ops_index   0 = serial, 1 = video
+  S<d>  serial_do_transmit
+  E<d>  serial_console_enabled
 
 The background is not black: a black clear cannot be told apart from a panel that lost
-signal. init clears only once, because serial_init runs twice.
+signal. init clears only once.
 
 Reached only when a serial boot argument carries SERIALMODE_OUTPUT (serial=3): without it
 osfmk/arm/arm_init.c never calls switch_to_serial_console().
@@ -37,7 +44,7 @@ same boot_args handoff.
  kern_return_t serial_irq_enable(serial_device_t device);
 --- a/pexpert/arm/pe_serial.c
 +++ b/pexpert/arm/pe_serial.c
-@@ -697,6 +697,227 @@
+@@ -697,6 +697,257 @@
  	gPESF = fns;
  }
  
@@ -84,22 +91,45 @@ same boot_args handoff.
 +static void
 +fbcon_transmit_data(uint8_t c);
 +
++extern uint32_t cons_ops_index;
++extern bool serial_console_enabled;
++
 +/*
-+ * Diagnosis: paint a 32x32 square at (x,y) once. Called from the console
-+ * funnel and from the backend, so two marks answer two different questions.
++ * Report the console routing state on the framebuffer itself. Only reached when this file
++ * runs, so it also proves which code path is live.
++ *   c<digit>  cons_ops_index   0 = serial, 1 = video
++ *   s<digit>  serial_do_transmit
++ *   e<digit>  serial_console_enabled
 + */
 +static void
-+fbcon_mark(uint32_t x, uint32_t y, uint32_t colour)
++fbcon_report(void)
 +{
-+	if (fbcon_base == NULL || fbcon_width == 0) {
++	static char text[24];
++	static int calls;
++	int n = 0;
++
++	calls++;
++	text[n++] = '#';
++	text[n++] = (char)('0' + (calls % 10));
++	text[n++] = 'C';
++	text[n++] = (char)('0' + (cons_ops_index % 10));
++	text[n++] = 'S';
++	text[n++] = (char)('0' + ((serial_do_transmit ? 1 : 0) % 10));
++	text[n++] = 'E';
++	text[n++] = (char)('0' + ((serial_console_enabled ? 1 : 0) % 10));
++	text[n++] = ' ';
++	text[n++] = 'O';
++	text[n++] = 'K';
++	text[n]   = 0;
++
++	if (fbcon_base == NULL || fbcon_rows < 2) {
 +		return;
 +	}
-+	uint32_t stride = fbcon_stride / 4;
-+	for (uint32_t dy = 0; dy < 32; dy++) {
-+		volatile uint32_t *line = fbcon_base + (y + dy) * stride + x;
-+		for (uint32_t dx = 0; dx < 32; dx++) {
-+			line[dx] = colour;
-+		}
++	/* Second row, so the self-test line on the first row stays readable. */
++	fbcon_col = 0;
++	fbcon_row = 1;
++	for (int i = 0; i < n; i++) {
++		fbcon_transmit_data((uint8_t)text[i]);
 +	}
 +}
 +
@@ -125,6 +155,11 @@ same boot_args handoff.
 +	 * erase whatever the console has already printed.
 +	 */
 +	if (cleared) {
++		/*
++		 * Second serial_init, after switch_to_serial_console() and PE_init_printf():
++		 * report here, because only now is the console routing settled.
++		 */
++		fbcon_report();
 +		return;
 +	}
 +	cleared = 1;
@@ -145,6 +180,8 @@ same boot_args handoff.
 +		}
 +		fbcon_in_selftest = 0;
 +	}
++	/* Unconditional: this line appears whenever fbcon_init runs at all. */
++	fbcon_report();
 +}
 +
 +static unsigned int
@@ -265,7 +302,7 @@ same boot_args handoff.
  #if HIBERNATION
  /**
   * Transitions the serial driver into a mode that can be run in the hibernation
-@@ -771,8 +992,29 @@
+@@ -771,8 +1022,29 @@
  
  	soc_base = pe_arm_get_soc_base_phys();
  
@@ -296,17 +333,26 @@ same boot_args handoff.
  	}
  
  	PE_parse_boot_argn("disable-uart-irq", &disable_uart_irq, sizeof(disable_uart_irq));
-@@ -1006,6 +1248,15 @@
+@@ -1004,8 +1276,24 @@
+ static
+ uart_putc_options_(char c, bool poll, bool force)
  {
++	{
++		static int reported_entry;
++		if (!reported_entry) {
++			reported_entry = 1;
++			fbcon_report();
++		}
++	}
++
  	struct pe_serial_functions *fns = gPESF;
  
 +	{
-+		static int marked;
-+		if (!marked && !force) {
-+			marked = 1;
-+			/* Red: uart_putc_options_ was reached, before any backend gate. */
-+			fbcon_mark(fbcon_width > 96 ? fbcon_width - 96 : 0,
-+			           fbcon_height > 64 ? fbcon_height - 64 : 0, 0xffff0000u);
++		static int reported;
++		if (!reported && !force) {
++			reported = 1;
++			/* The funnel was entered: report the state that decides the outcome. */
++			fbcon_report();
 +		}
 +	}
  	while (fns != NULL) {
