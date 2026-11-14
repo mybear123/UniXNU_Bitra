@@ -13,8 +13,13 @@ XNU's own iso_font are expanded straight into that buffer.
 Lines wrap to the top rather than scrolling, and the row after the cursor is
 kept clear so the newest output is the easiest to find.
 
-Two markers are printed straight to the backend so that a failed probe and a
-working framebuffer can be told apart on the panel.
+The background is not black: a black clear cannot be told apart from a panel
+that lost signal. The one diagnostic line is printed after fns->init(), because
+the geometry is only set there.
+
+This backend is reached only when a serial boot argument carries
+SERIALMODE_OUTPUT (serial=3): without it osfmk/arm/arm_init.c never calls
+switch_to_serial_console() and kprintf stays on PE_create_console's console.
 
 Adapted from sing0626/UniXNU-marble, which does this for xnu-8796 on iOS
 16.7.16 with the same boot_args handoff.
@@ -33,7 +38,7 @@ Adapted from sing0626/UniXNU-marble, which does this for xnu-8796 on iOS
  kern_return_t serial_irq_enable(serial_device_t device);
 --- a/pexpert/arm/pe_serial.c
 +++ b/pexpert/arm/pe_serial.c
-@@ -697,6 +697,157 @@
+@@ -697,6 +697,158 @@
  	gPESF = fns;
  }
  
@@ -50,7 +55,8 @@ Adapted from sing0626/UniXNU-marble, which does this for xnu-8796 on iOS
 +
 +#define FBCON_SCALE     2
 +#define FBCON_FG        0xffffffffu
-+#define FBCON_BG        0xff000000u
++/* Not black: a black clear is indistinguishable from a panel that lost signal. */
++#define FBCON_BG        0xff104080u
 +
 +static volatile uint32_t *fbcon_base;
 +static uint32_t fbcon_width, fbcon_height, fbcon_stride;
@@ -191,16 +197,11 @@ Adapted from sing0626/UniXNU-marble, which does this for xnu-8796 on iOS
  #if HIBERNATION
  /**
   * Transitions the serial driver into a mode that can be run in the hibernation
-@@ -771,8 +922,33 @@
+@@ -771,8 +923,29 @@
  
  	soc_base = pe_arm_get_soc_base_phys();
  
 +	fbcon_probe();
-+	if (gPESF != NULL) {
-+		uart_sends_force_poll("BITRA FBCON: backend registered\n");
-+	} else {
-+		uart_sends_force_poll("BITRA FBCON: no backend, video unusable\n");
-+	}
  	if (soc_base == 0) {
 -		return 0;
 +		/*
@@ -221,7 +222,8 @@ Adapted from sing0626/UniXNU-marble, which does this for xnu-8796 on iOS
 +		 * Prove the framebuffer path itself works, independently of how the
 +		 * kernel routes printf: this goes straight to every registered backend.
 +		 */
-+		uart_sends_force_poll("BITRA FBCON: serial_init reached the framebuffer path\n");
++		/* After init(): fbcon_cols and fbcon_rows are only set there. */
++		uart_sends_force_poll("BITRA FBCON: no UART, framebuffer console active\n");
 +		return 1;
  	}
  

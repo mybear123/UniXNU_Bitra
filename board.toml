@@ -171,11 +171,14 @@ kernel_args = ["-v", "serial=3", "debug=0x14e"]
 # to _PE_consistent_debug_inherit instead (0xfffffff0079addd8), which always executes.
 # The entry probe has done its job: MMU enable, _arm_vm_init and _serial_init all return.
 # Turn it off now so the console patch is measured on its own, with nothing drawing bars.
-# entry_probe_reset_delay is left here, commented, for the next bisect.
-# entry_probe_reset_delay = 6
-# entry_probe_reset_after = "_serial_init"
-# entry_probe_reset_in = "_arm_init"
-# entry_probe_reset_occurrence = 1
+# The screen is black, not stuck on the green bar: fbcon_init ran (it is the only writer of
+# the framebuffer in this build), and nothing readable followed. Fence after _serial_init
+# returns: a reset proves serial_init completed, so the fault is in rendering or later;
+# no reset means it hung inside fbcon_init/clear.
+entry_probe_reset_delay = 6
+entry_probe_reset_after = "_serial_init"
+entry_probe_reset_in = "_arm_init"
+entry_probe_reset_occurrence = 1
 
 [payload.adt]
 # The Qualcomm SoC ID of SM8250 (356), from qcom,msm-id = <0x164 0x20001> in the board's DTB.
