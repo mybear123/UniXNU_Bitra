@@ -175,10 +175,15 @@ kernel_args = ["-v", "serial=3", "debug=0x14e"]
 # the framebuffer in this build), and nothing readable followed. Fence after _serial_init
 # returns: a reset proves serial_init completed, so the fault is in rendering or later;
 # no reset means it hung inside fbcon_init/clear.
-entry_probe_reset_delay = 6
-entry_probe_reset_after = "_serial_init"
-entry_probe_reset_in = "_arm_init"
-entry_probe_reset_occurrence = 1
+# Off. The stage-4 probe waits its delay *inside* _arm_init, right after _serial_init
+# returns, so everything below that call -- switch_to_serial_console(), PE_create_console(),
+# PE_init_printf() and every later kprintf -- never ran while a probe was active. Blue
+# background plus the init self-test was all it could ever show; the 6 s reset was the probe,
+# not a fault.
+# entry_probe_reset_delay = 6
+# entry_probe_reset_after = "_serial_init"
+# entry_probe_reset_in = "_arm_init"
+# entry_probe_reset_occurrence = 1
 
 [payload.adt]
 # The Qualcomm SoC ID of SM8250 (356), from qcom,msm-id = <0x164 0x20001> in the board's DTB.
