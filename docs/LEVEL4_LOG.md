@@ -346,3 +346,28 @@ This closes the console investigation. Earlier conclusions that blamed the backe
 routing, or the boot argument were all wrong: the backend works (the self-test and the state
 line are drawn by it), the routing now works, and the argument was always correct.
                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         
+## 2026-11-15 — the kernel runs; FIPS POST passes; serial KDP stalls it
+
+Screenshot of the panel after the panic-region fix. The kernel is well past every earlier
+stall:
+
+- `ARM:` checkpoints print in order through `after PE_init_cpu`.
+- `Kernel Version 22.5.0`, `pmap_startup`, `zone_init`, `OSLog stream configured`,
+  `Scheduler: ... standard timeslicing quantum is 10000 us`, `BANK subsystem is initialized`.
+- `FIPSPOST_KEXT ... fipspost_post_integrity: PASSED`, `aes_ecb ... PASSED`. These are normal
+  self-tests, not errors: code integrity and crypto are working.
+- Then `debug_log_init: Error!! gPanicBase is still not initialized` twice, followed by
+  `Serial requested, consistent debug disabled or debug boot arg not present, configuring
+  debugging over serial` and `Initializing serial KDP`. Execution stops there.
+
+`gPanicBase` being null is expected on this board: `CONFIG_XNU_DT_PANIC_REGION` makes
+`check_for_panic_log()` read the device-tree `pram` node and return early when it is absent.
+`debug_log_init()` then prints and returns; that is harmless.
+
+The stall is serial KDP. `osfmk/kdp/kdp_udp.c` reaches its serial branch because
+`PE_consistent_debug_enabled()` is false — this firmware provides no consistent-debug
+registry — and it then registers callouts and waits on a port that does not exist.
+
+Fix: `serial_console_enabled_device()` reports whether any registered backend is something
+other than the framebuffer, and `kdp_udp.c` returns before the serial branch when none is.
+A framebuffer console cannot carry KDP packets, so there is nothing to configure.
