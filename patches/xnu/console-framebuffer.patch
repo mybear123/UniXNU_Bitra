@@ -33,6 +33,12 @@ runs with -enable_kprintf_spam, which pexpert/arm/pe_kprintf.c accepts to clear 
 Adapted from sing0626/UniXNU-marble, which does this for xnu-8796 on iOS 16.7.16 with the
 same boot_args handoff.
 
+A panic lifts the pacing but does not clear the screen or freeze: its text belongs at the end
+of the log in order, and clearing would throw away the log being read from.
+
+pe_init.c additionally reports what /chosen/manifest-properties holds, because the prelinked
+AppleImage4 panics with "failed to get mix-n-match policy" after reading that node.
+
 --- a/pexpert/pexpert/arm/protos.h
 +++ b/pexpert/pexpert/arm/protos.h
 @@ -47,7 +47,8 @@
@@ -47,7 +53,7 @@ same boot_args handoff.
  kern_return_t serial_irq_enable(serial_device_t device);
 --- a/pexpert/arm/pe_serial.c
 +++ b/pexpert/arm/pe_serial.c
-@@ -697,6 +697,266 @@
+@@ -697,6 +697,251 @@
  	gPESF = fns;
  }
  
@@ -108,7 +114,6 @@ same boot_args handoff.
 + * panic output is drawn from the top, then frozen: the reason stays readable on the panel.
 + */
 +static int fbcon_panic_started;
-+static int fbcon_panic_stop;
 +
 +/*
 + * Console output is far too fast to read while it scrolls: a boot log crosses the panel in
@@ -136,18 +141,14 @@ same boot_args handoff.
 +{
 +	extern unsigned panic_active(void);
 +
-+	if (fbcon_panic_stop) {
-+		return;
-+	}
 +	fbcon_spin();
++	/*
++	 * A panic only lifts the pacing. Its text must land at the end of the log in order: clearing
++	 * the screen would throw away the log being read, and freezing would hide the lines after it.
++	 */
 +	if (!fbcon_panic_started && panic_active()) {
 +		fbcon_panic_started = 1;
 +		fbcon_slow = 0;
-+		fbcon_col = 0;
-+		fbcon_row = 0;
-+		for (uint32_t r = 0; r < fbcon_rows; r++) {
-+			fbcon_clear_row(r);
-+		}
 +	}
 +	if (c == '\r') {
 +		fbcon_col = 0;
@@ -156,12 +157,6 @@ same boot_args handoff.
 +	if (c == '\n') {
 +		fbcon_col = 0;
 +		if (fbcon_row + 1 >= fbcon_rows) {
-+			if (fbcon_panic_started) {
-+				/* Freeze rather than scroll the reason off the top. */
-+				fbcon_panic_stop = 1;
-+				return;
-+			}
-+			/* Normal boot: wrap to the top and keep going. */
 +			fbcon_row = 0;
 +		} else {
 +			fbcon_row++;
@@ -171,10 +166,6 @@ same boot_args handoff.
 +	}
 +	if (fbcon_col >= fbcon_cols) {
 +		if (fbcon_row + 1 >= fbcon_rows) {
-+			if (fbcon_panic_started) {
-+				fbcon_panic_stop = 1;
-+				return;
-+			}
 +			fbcon_row = 0;
 +		} else {
 +			fbcon_row++;
@@ -314,7 +305,7 @@ same boot_args handoff.
  #if HIBERNATION
  /**
   * Transitions the serial driver into a mode that can be run in the hibernation
-@@ -771,8 +1031,13 @@
+@@ -771,8 +1016,13 @@
  
  	soc_base = pe_arm_get_soc_base_phys();
  
@@ -347,3 +338,50 @@ same boot_args handoff.
  	if (kdp_not_serial && PE_consistent_debug_enabled() && debug_boot_arg) {
  		return;
  	} else {
+--- a/pexpert/arm/pe_init.c
++++ b/pexpert/arm/pe_init.c
+@@ -424,6 +433,43 @@
+ 		SecureDTInit(PE_state.deviceTreeHead, PE_state.deviceTreeSize);
+ 		pe_identify_machine(boot_args_ptr);
+ 	} else {
++		/*
++		 * Report what /chosen/manifest-properties actually holds. The prelinked AppleImage4
++		 * panics with "failed to get mix-n-match policy" and reads this node, so its real
++		 * contents decide whether the property is missing or malformed.
++		 */
++		{
++			DTEntry chosen, mp;
++			void const *value = NULL;
++			unsigned int size = 0;
++
++			if (kSuccess == SecureDTFindEntry("name", "chosen", &chosen)) {
++				if (kSuccess == SecureDTLookupEntry(chosen, "manifest-properties", &mp)) {
++					kprintf("ADT: manifest-properties present\n");
++					if (kSuccess == SecureDTGetProperty(mp, "BNCH", &value, &size)) {
++						kprintf("ADT: BNCH present, %u bytes\n", size);
++					} else {
++						kprintf("ADT: BNCH MISSING\n");
++					}
++				} else {
++					kprintf("ADT: manifest-properties MISSING\n");
++				}
++				value = NULL; size = 0;
++				if (kSuccess == SecureDTGetProperty(chosen, "boot-manifest-hash", &value, &size)) {
++					kprintf("ADT: boot-manifest-hash present, %u bytes\n", size);
++				} else {
++					kprintf("ADT: boot-manifest-hash MISSING\n");
++				}
++				value = NULL; size = 0;
++				if (kSuccess == SecureDTGetProperty(chosen, "mix-n-match-prevention-status", &value, &size)) {
++					kprintf("ADT: mix-n-match-prevention-status present, %u bytes\n", size);
++				} else {
++					kprintf("ADT: mix-n-match-prevention-status MISSING\n");
++				}
++			} else {
++				kprintf("ADT: /chosen MISSING\n");
++			}
++		}
+ 		pe_arm_init_interrupts(args);
+ 		pe_arm_init_debug(args);
+ 	}
+
