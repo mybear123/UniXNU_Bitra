@@ -222,4 +222,268 @@ same boot_args handoff.
 +		return (gPESF != NULL) ? 1 : 0;
  	}
  
+--- a/pexpert/arm/pe_serial.c
++++ b/pexpert/arm/pe_serial.c
+@@ -697,6 +697,235 @@
+ 	gPESF = fns;
+ }
+ 
++/*****************************************************************************/
++
++/*
++ * Framebuffer console for boards with no usable debug UART.
++ *
++ * kprintf() reaches this through PE_kputc -> serial_putc_crlf -> uart_putc, and through
++ * console_write -> cons_ops[SERIAL_CONS_OPS]. Both end in the transmit_data callback
++ * registered here, so one mapping serves the whole console.
++ *
++ * The buffer is the one DarwinBoot handed over in boot_args, which PE_init_platform saved in
++ * PE_state.video; no device-tree node or firmware call is involved. Glyphs come from XNU's own
++ * iso_font. Lines wrap to the top instead of scrolling, and the row after the cursor is kept
++ * clear so the newest output is the easiest to find.
++ */
++
++#include <console/serial_protos.h>
++
++extern unsigned char iso_font[256 * 16];
++extern uint32_t cons_ops_index;
++extern bool serial_console_enabled;
++
++#define FBCON_SCALE     2
++#define FBCON_FG        0xffffffffu
++/* Not black: a black clear cannot be told apart from a panel that lost signal. */
++#define FBCON_BG        0xff104080u
++
++static volatile uint32_t *fbcon_base;
++static uint32_t fbcon_width, fbcon_height, fbcon_stride;
++static uint32_t fbcon_cols, fbcon_rows, fbcon_col, fbcon_row;
++
++static void
++fbcon_clear_row(uint32_t row)
++{
++	for (uint32_t y = row * 16 * FBCON_SCALE; y < (row + 1) * 16 * FBCON_SCALE; y++) {
++		volatile uint32_t *line = fbcon_base + y * (fbcon_stride / 4);
++		for (uint32_t x = 0; x < fbcon_width; x++) {
++			line[x] = FBCON_BG;
++		}
++	}
++}
++
++/*
++ * Scrollback. A panic prints its reason first and the "please go to panic.apple.com" banner
++ * last, so by the time the banner appears the reason has already scrolled off the top. Keeping
++ * the text lets the whole sequence be redrawn from the top when the panic starts.
++ */
++#define FBCON_LOG_SIZE 16384
++
++static char fbcon_log[FBCON_LOG_SIZE];
++static uint32_t fbcon_log_len;
++static int fbcon_frozen;
++
++static void
++fbcon_log_put(char c)
++{
++	if (fbcon_log_len == FBCON_LOG_SIZE) {
++		/* Drop the oldest half; a panic is at the end of the buffer, not the start. */
++		uint32_t keep = FBCON_LOG_SIZE / 2;
++		for (uint32_t i = 0; i < keep; i++) {
++			fbcon_log[i] = fbcon_log[FBCON_LOG_SIZE - keep + i];
++		}
++		fbcon_log_len = keep;
++	}
++	fbcon_log[fbcon_log_len++] = c;
++}
++
++static void
++fbcon_newline(void)
++{
++	fbcon_col = 0;
++	if (fbcon_row + 1 >= fbcon_rows) {
++		if (fbcon_frozen) {
++			/* Never wrap after a panic: wrapping is what hid the reason. */
++			return;
++		}
++		fbcon_row = 0;
++	} else {
++		fbcon_row++;
++	}
++	fbcon_clear_row(fbcon_row);
++	if (fbcon_row + 1 < fbcon_rows) {
++		fbcon_clear_row(fbcon_row + 1);
++	}
++}
++
++static unsigned int
++fbcon_transmit_ready(void)
++{
++	return 1;
++}
++
++static void fbcon_draw(uint8_t c);
++
++/* Redraw the whole scrollback from the top once a panic starts. */
++static void
++fbcon_replay(void)
++{
++	fbcon_col = 0;
++	fbcon_row = 0;
++	for (uint32_t r = 0; r < fbcon_rows; r++) {
++		fbcon_clear_row(r);
++	}
++	for (uint32_t i = 0; i < fbcon_log_len; i++) {
++		fbcon_draw((uint8_t)fbcon_log[i]);
++	}
++}
++
++static void
++fbcon_transmit_data(uint8_t c)
++{
++	extern unsigned panic_active(void);
++
++	fbcon_log_put((char)c);
++	if (!fbcon_frozen && panic_active()) {
++		fbcon_frozen = 1;
++		fbcon_replay();
++	}
++	if (c == '\r') {
++		fbcon_col = 0;
++		return;
++	}
++	if (c == '\n') {
++		fbcon_newline();
++		return;
++	}
++	fbcon_draw(c);
++}
++
++static void
++fbcon_draw(uint8_t c)
++{
++	if (fbcon_col >= fbcon_cols) {
++		fbcon_newline();
++	}
++	const unsigned char *glyph = iso_font + c * 16;
++	uint32_t x0 = fbcon_col * 8 * FBCON_SCALE, y0 = fbcon_row * 16 * FBCON_SCALE;
++	for (uint32_t gy = 0; gy < 16; gy++) {
++		for (uint32_t sy = 0; sy < FBCON_SCALE; sy++) {
++			volatile uint32_t *line = fbcon_base + (y0 + gy * FBCON_SCALE + sy) * (fbcon_stride / 4) + x0;
++			for (uint32_t gx = 0; gx < 8; gx++) {
++				uint32_t px = (glyph[gy] & (1u << gx)) ? FBCON_FG : FBCON_BG;
++				for (uint32_t sx = 0; sx < FBCON_SCALE; sx++) {
++					line[gx * FBCON_SCALE + sx] = px;
++				}
++			}
++		}
++	}
++	fbcon_col++;
++}
++
++static unsigned int
++fbcon_receive_ready(void)
++{
++	return 0;
++}
++
++static uint8_t
++fbcon_receive_data(void)
++{
++	return 0;
++}
++
++static void
++fbcon_init(void)
++{
++	static int cleared;
++
++	fbcon_cols = fbcon_width / (8 * FBCON_SCALE);
++	fbcon_rows = fbcon_height / (16 * FBCON_SCALE);
++	fbcon_col = fbcon_row = 0;
++	/*
++	 * Clear once: serial_init is called more than once, and a second clear would erase what
++	 * the console has already printed.
++	 */
++	if (cleared) {
++		return;
++	}
++	cleared = 1;
++	for (uint32_t r = 0; r < fbcon_rows; r++) {
++		fbcon_clear_row(r);
++	}
++}
++
++static struct pe_serial_functions fbcon_serial_functions =
++{
++	.init = fbcon_init,
++	.transmit_ready = fbcon_transmit_ready,
++	.transmit_data = fbcon_transmit_data,
++	.receive_ready = fbcon_receive_ready,
++	.receive_data = fbcon_receive_data,
++	.device = SERIAL_FBCON
++};
++
++static void
++fbcon_probe(void)
++{
++	uint64_t need;
++
++	if (PE_state.video.v_baseAddr == 0 || PE_state.video.v_depth < 32) {
++		return;
++	}
++	if (PE_state.video.v_width > 0xffffffffu || PE_state.video.v_height > 0xffffffffu ||
++	    PE_state.video.v_rowBytes > 0xffffffffu) {
++		return;
++	}
++	fbcon_width = (uint32_t)PE_state.video.v_width;
++	fbcon_height = (uint32_t)PE_state.video.v_height;
++	fbcon_stride = (uint32_t)PE_state.video.v_rowBytes;
++	if (!fbcon_width || !fbcon_height || fbcon_stride < fbcon_width * 4) {
++		return;
++	}
++	if (fbcon_stride > 0xffffffffu / fbcon_height) {
++		return;
++	}
++	need = (uint64_t)fbcon_stride * fbcon_height;
++	fbcon_base = (volatile uint32_t *)ml_io_map_wcomb(PE_state.video.v_baseAddr, need);
++	if (fbcon_base == NULL) {
++		return;
++	}
++	register_serial_functions(&fbcon_serial_functions);
++	/*
++	 * A board with no UART has no other console, so route the console here directly.
++	 * switch_to_serial_console() only acts when serial_console_enabled is already set,
++	 * which the arm boot path decides after this point.
++	 */
++	serial_console_enabled = TRUE;
++	cons_ops_index = SERIAL_CONS_OPS;
++}
++
+ #if HIBERNATION
+ /**
+  * Transitions the serial driver into a mode that can be run in the hibernation
+@@ -771,8 +1000,13 @@
+ 
+ 	soc_base = pe_arm_get_soc_base_phys();
+ 
++	fbcon_probe();
+ 	if (soc_base == 0) {
+-		return 0;
++		/*
++		 * No UART: the framebuffer is the console. Without a registered backend there is
++		 * no way to report anything at all.
++		 */
++		return (gPESF != NULL) ? 1 : 0;
+ 	}
+ 
  	PE_parse_boot_argn("disable-uart-irq", &disable_uart_irq, sizeof(disable_uart_irq));
+--- a/pexpert/pexpert/arm/protos.h
++++ b/pexpert/pexpert/arm/protos.h
+@@ -47,7 +47,8 @@
+ 	SERIAL_DOCKCHANNEL=0x2,
+ 	SERIAL_PI3_UART=0x4,
+ 	SERIAL_VMAPPLE_UART=0x8,
+-	SERIAL_DCC_UART=0x10
++	SERIAL_DCC_UART=0x10,
++	SERIAL_FBCON=0x20
+ } serial_device_t;
+ 
+ kern_return_t serial_irq_enable(serial_device_t device);

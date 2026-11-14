@@ -35,6 +35,10 @@ target="$DEVICE/patches/xnu/$patch_name"
 { sed -n '1,/^diff --git/p' "$target" | sed '$d'; cat "$out"; } > "$target.new"
 mv "$target.new" "$target"
 echo "wrote $target"
-git -C "$WORK" apply --check "$target" >/dev/null 2>&1 \
-	&& echo 'note: the tree already contains this edit; only the patch file was updated' \
-	|| echo 'warning: the patch does not apply to a clean tree; re-generate it'
+# The tree still holds the edit, so --check failing is the expected result here; it applying
+# cleanly would mean the patch does not describe the current tree.
+if git -C "$WORK" apply --check "$target" >/dev/null 2>&1; then
+	echo 'warning: the patch applies to the current tree, which already holds the edit'
+else
+	echo 'patch updated; the tree already contains this edit'
+fi
