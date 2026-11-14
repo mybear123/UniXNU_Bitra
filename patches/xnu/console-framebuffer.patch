@@ -1,4 +1,3 @@
-From: UniXNU bitra bring-up
 Subject: [PATCH] arm: draw kprintf on the boot framebuffer when there is no UART
 
 bitra has no usable debug UART, and _PE_create_console maps Apple's fixed
@@ -14,11 +13,14 @@ XNU's own iso_font are expanded straight into that buffer.
 Lines wrap to the top rather than scrolling, and the row after the cursor is
 kept clear so the newest output is the easiest to find.
 
+Two markers are printed straight to the backend so that a failed probe and a
+working framebuffer can be told apart on the panel.
+
 Adapted from sing0626/UniXNU-marble, which does this for xnu-8796 on iOS
 16.7.16 with the same boot_args handoff.
 
---- a/pexpert/pexpert/arm/protos.h	2026-11-14 04:32:07.940404252 +0800
-+++ b/pexpert/pexpert/arm/protos.h	2026-11-14 04:32:07.972404252 +0800
+--- a/pexpert/pexpert/arm/protos.h
++++ b/pexpert/pexpert/arm/protos.h
 @@ -47,7 +47,8 @@
  	SERIAL_DOCKCHANNEL=0x2,
  	SERIAL_PI3_UART=0x4,
@@ -29,8 +31,8 @@ Adapted from sing0626/UniXNU-marble, which does this for xnu-8796 on iOS
  } serial_device_t;
  
  kern_return_t serial_irq_enable(serial_device_t device);
---- a/pexpert/arm/pe_serial.c	2026-11-14 04:32:07.940404252 +0800
-+++ b/pexpert/arm/pe_serial.c	2026-11-14 04:32:58.900404867 +0800
+--- a/pexpert/arm/pe_serial.c
++++ b/pexpert/arm/pe_serial.c
 @@ -697,6 +697,157 @@
  	gPESF = fns;
  }
@@ -189,11 +191,16 @@ Adapted from sing0626/UniXNU-marble, which does this for xnu-8796 on iOS
  #if HIBERNATION
  /**
   * Transitions the serial driver into a mode that can be run in the hibernation
-@@ -771,8 +922,23 @@
+@@ -771,8 +922,33 @@
  
  	soc_base = pe_arm_get_soc_base_phys();
  
 +	fbcon_probe();
++	if (gPESF != NULL) {
++		uart_sends_force_poll("BITRA FBCON: backend registered\n");
++	} else {
++		uart_sends_force_poll("BITRA FBCON: no backend, video unusable\n");
++	}
  	if (soc_base == 0) {
 -		return 0;
 +		/*
@@ -210,6 +217,11 @@ Adapted from sing0626/UniXNU-marble, which does this for xnu-8796 on iOS
 +			fns = fns->next;
 +		}
 +		uart_initted = true;
++		/*
++		 * Prove the framebuffer path itself works, independently of how the
++		 * kernel routes printf: this goes straight to every registered backend.
++		 */
++		uart_sends_force_poll("BITRA FBCON: serial_init reached the framebuffer path\n");
 +		return 1;
  	}
  
