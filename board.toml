@@ -148,7 +148,12 @@ timeout = 3
 # leaves disable_kprintf_output = true unless DEBUG or this argument is present, and
 # kprintf() returns immediately while it is set. Measured on bitra: D0K1 with it absent,
 # so the console backend was correct and kprintf never ran at all.
-kernel_args = ["-v", "serial=3", "debug=0x14e", "-enable_kprintf_spam"]
+# amfi_get_out_of_my_way=1 is a diagnostic switch: the panic reads "failed to get mix-n-match
+# policy2", which comes from the prelinked AppleImage4/AMFI components, not from source we
+# control. UniXNU documents this argument as the way to boot past AMFI enforcement while
+# diagnosing. It changes the security policy, so it stays only until the real policy input is
+# supplied.
+kernel_args = ["-v", "serial=3", "debug=0x14e", "-enable_kprintf_spam", "amfi_get_out_of_my_way=1"]
 # The green handoff bar means DarwinBoot finished; nothing after it is visible yet because
 # no console exists that early. The entry probe paints a blue band when the kernel entry code
 # runs with the MMU off and a magenta one just before the MMU is enabled, so a screen that
