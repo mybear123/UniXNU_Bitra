@@ -13,9 +13,14 @@ The console is routed here directly (serial_console_enabled and cons_ops_index) 
 board with no UART has no other console and switch_to_serial_console() only acts when that
 flag is already set.
 
-A panic prints its reason first and the "please go to panic.apple.com" banner last, so by the
-time the banner appears the reason has scrolled off the top. The console keeps a 16 KiB
-scrollback and, on panic_active(), redraws it from the top and stops wrapping.
+Output is paced: a boot log crosses the panel in well under a second, which makes it
+unreadable while it scrolls. A spin between characters (fbcon-spin, default about a
+millisecond, fbcon-slow=0 to disable) keeps the pace followable.
+
+A panic prints its reason first and the "please go to panic.apple.com" banner last, so the
+reason is gone by the time the banner appears. The first character after panic_active()
+clears the screen and the panic output is drawn from the top, pacing stops, and the screen
+freezes when it fills: the reason stays readable on the panel instead of scrolling away.
 
 osfmk/kdp is told not to configure serial KDP when no real UART is registered: that path
 registers callouts and then waits on a port that does not exist, which stalls the boot after
@@ -42,7 +47,7 @@ same boot_args handoff.
  kern_return_t serial_irq_enable(serial_device_t device);
 --- a/pexpert/arm/pe_serial.c
 +++ b/pexpert/arm/pe_serial.c
-@@ -697,6 +697,250 @@
+@@ -697,6 +697,261 @@
  	gPESF = fns;
  }
  
@@ -87,49 +92,6 @@ same boot_args handoff.
 +	}
 +}
 +
-+/*
-+ * Scrollback. A panic prints its reason first and the "please go to panic.apple.com" banner
-+ * last, so by the time the banner appears the reason has already scrolled off the top. Keeping
-+ * the text lets the whole sequence be redrawn from the top when the panic starts.
-+ */
-+#define FBCON_LOG_SIZE 16384
-+
-+static char fbcon_log[FBCON_LOG_SIZE];
-+static uint32_t fbcon_log_len;
-+static int fbcon_frozen;
-+
-+static void
-+fbcon_log_put(char c)
-+{
-+	if (fbcon_log_len == FBCON_LOG_SIZE) {
-+		/* Drop the oldest half; a panic is at the end of the buffer, not the start. */
-+		uint32_t keep = FBCON_LOG_SIZE / 2;
-+		for (uint32_t i = 0; i < keep; i++) {
-+			fbcon_log[i] = fbcon_log[FBCON_LOG_SIZE - keep + i];
-+		}
-+		fbcon_log_len = keep;
-+	}
-+	fbcon_log[fbcon_log_len++] = c;
-+}
-+
-+static void
-+fbcon_newline(void)
-+{
-+	fbcon_col = 0;
-+	if (fbcon_row + 1 >= fbcon_rows) {
-+		if (fbcon_frozen) {
-+			/* Never wrap after a panic: wrapping is what hid the reason. */
-+			return;
-+		}
-+		fbcon_row = 0;
-+	} else {
-+		fbcon_row++;
-+	}
-+	fbcon_clear_row(fbcon_row);
-+	if (fbcon_row + 1 < fbcon_rows) {
-+		fbcon_clear_row(fbcon_row + 1);
-+	}
-+}
 +
 +static unsigned int
 +fbcon_transmit_ready(void)
@@ -139,17 +101,33 @@ same boot_args handoff.
 +
 +static void fbcon_draw(uint8_t c);
 +
-+/* Redraw the whole scrollback from the top once a panic starts. */
++/*
++ * A panic prints its reason first and the "please go to panic.apple.com" banner last. During
++ * normal boot the screen scrolls far too fast to read, and by the time the banner appears the
++ * reason is long gone. So the first character after panic_active() clears the screen and the
++ * panic output is drawn from the top, then frozen: the reason stays readable on the panel.
++ */
++static int fbcon_panic_started;
++static int fbcon_panic_stop;
++
++/*
++ * Console output is far too fast to read while it scrolls: a boot log crosses the panel in
++ * well under a second. A spin between characters, counted per line rather than per character
++ * so the pace stays readable without stalling the boot for minutes, lets the log be followed
++ * as it appears. Set fbcon_slow=0 to disable once the log is no longer needed.
++ */
++static int fbcon_slow = 1;
++/* Roughly a millisecond of nops per character on a 1.8 GHz A77; tuned by fbcon-spin=. */
++static uint32_t fbcon_line_spin = 20000;
++
 +static void
-+fbcon_replay(void)
++fbcon_spin(void)
 +{
-+	fbcon_col = 0;
-+	fbcon_row = 0;
-+	for (uint32_t r = 0; r < fbcon_rows; r++) {
-+		fbcon_clear_row(r);
++	if (!fbcon_slow) {
++		return;
 +	}
-+	for (uint32_t i = 0; i < fbcon_log_len; i++) {
-+		fbcon_draw((uint8_t)fbcon_log[i]);
++	for (volatile uint32_t i = 0; i < fbcon_line_spin; i++) {
++		__asm__ volatile("nop");
 +	}
 +}
 +
@@ -158,28 +136,54 @@ same boot_args handoff.
 +{
 +	extern unsigned panic_active(void);
 +
-+	fbcon_log_put((char)c);
-+	if (!fbcon_frozen && panic_active()) {
-+		fbcon_frozen = 1;
-+		fbcon_replay();
++	if (fbcon_panic_stop) {
++		return;
++	}
++	fbcon_spin();
++	if (!fbcon_panic_started && panic_active()) {
++		fbcon_panic_started = 1;
++		fbcon_slow = 0;
++		fbcon_col = 0;
++		fbcon_row = 0;
++		for (uint32_t r = 0; r < fbcon_rows; r++) {
++			fbcon_clear_row(r);
++		}
 +	}
 +	if (c == '\r') {
 +		fbcon_col = 0;
 +		return;
 +	}
 +	if (c == '\n') {
-+		fbcon_newline();
++		fbcon_col = 0;
++		if (fbcon_row + 1 >= fbcon_rows) {
++			/* Screen full: freeze on the last row instead of scrolling the reason away. */
++			if (fbcon_panic_started) {
++				fbcon_panic_stop = 1;
++			}
++			return;
++		}
++		fbcon_row++;
++		fbcon_clear_row(fbcon_row);
 +		return;
++	}
++	if (fbcon_col >= fbcon_cols) {
++		if (fbcon_row + 1 >= fbcon_rows) {
++			if (fbcon_panic_started) {
++				fbcon_panic_stop = 1;
++			}
++			return;
++		}
++		fbcon_col = 0;
++		fbcon_row++;
++		fbcon_clear_row(fbcon_row);
 +	}
 +	fbcon_draw(c);
 +}
 +
++/* Draw one glyph at the cursor. Wrapping is the caller's job, so a full screen can freeze. */
 +static void
 +fbcon_draw(uint8_t c)
 +{
-+	if (fbcon_col >= fbcon_cols) {
-+		fbcon_newline();
-+	}
 +	const unsigned char *glyph = iso_font + c * 16;
 +	uint32_t x0 = fbcon_col * 8 * FBCON_SCALE, y0 = fbcon_row * 16 * FBCON_SCALE;
 +	for (uint32_t gy = 0; gy < 16; gy++) {
@@ -194,6 +198,7 @@ same boot_args handoff.
 +		}
 +	}
 +	fbcon_col++;
++	fbcon_spin();
 +}
 +
 +static unsigned int
@@ -288,12 +293,23 @@ same boot_args handoff.
 +	 */
 +	serial_console_enabled = TRUE;
 +	cons_ops_index = SERIAL_CONS_OPS;
++
++	/* fbcon-slow=0 disables pacing; fbcon-spin=<n> sets the nop count per character. */
++	{
++		uint32_t value = 0;
++		if (PE_parse_boot_argn("fbcon-slow", &value, sizeof(value))) {
++			fbcon_slow = value ? 1 : 0;
++		}
++		if (PE_parse_boot_argn("fbcon-spin", &value, sizeof(value))) {
++			fbcon_line_spin = value;
++		}
++	}
 +}
 +
  #if HIBERNATION
  /**
   * Transitions the serial driver into a mode that can be run in the hibernation
-@@ -771,8 +1015,13 @@
+@@ -771,8 +1026,13 @@
  
  	soc_base = pe_arm_get_soc_base_phys();
  
