@@ -293,3 +293,55 @@ cons_ops_index = SERIAL_CONS_OPS;
 This is the correct behaviour for a board with no UART: the framebuffer is the only console
 there is, and `switch_to_serial_console()` deliberately does nothing unless that flag is
 already set. Setting both here also means later switches cannot move output off the panel.
+
+## 2026-11-15 — kprintf was never running: `D0K1`
+
+Full state line at the vertical centre:
+
+```
+#1C0S1E1 OK
+R13 D0K1 1 [-v serial=3 debug=0x14e]
+#2C0S1E1 OK
+R13 D0K1 1 [-v serial=3 debug=0x14e]
+```
+
+Reading: console routed to serial (C0), transmit gate open (S1), console enabled (E1),
+argument parsed (R13 = found, value 3), `disable_serial_output` clear (D0), `DB_KPRT` set
+by `debug=0x14e` (1). One flag alone explains the silence:
+
+**`disable_kprintf_output` is still true (K1).**
+
+`pexpert/arm/pe_kprintf.c`:
+
+```c
+SECURITY_READ_ONLY_LATE(bool) disable_kprintf_output = true;
+...
+#if DEBUG
+    disable_kprintf_output = false;
+#elif DEVELOPMENT
+    bool enable_kprintf_spam = false;
+    if (PE_parse_boot_argn("-enable_kprintf_spam", &enable_kprintf_spam, sizeof(enable_kprintf_spam))) {
+        disable_kprintf_output = false;
+    }
+#endif
+```
+
+This is a DEVELOPMENT build, so the flag only clears when `-enable_kprintf_spam` is on the
+command line. And `kprintf()` opens with:
+
+```c
+if (!disable_serial_output && !disable_kprintf_output) {
+```
+
+so every call returned immediately. The framebuffer backend, the routing, the transmit gate
+and the argument handoff were all correct; nothing was ever passed to them.
+
+Fix: `kernel_args` now ends with `-enable_kprintf_spam`
+
+```
+args = "-v serial=3 debug=0x14e -enable_kprintf_spam"
+```
+
+This closes the console investigation. Earlier conclusions that blamed the backend, the
+routing, or the boot argument were all wrong: the backend works (the self-test and the state
+line are drawn by it), the routing now works, and the argument was always correct.

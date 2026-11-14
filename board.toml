@@ -144,7 +144,11 @@ timeout = 3
 # that _PE_create_console then zeroes, because the CRBT/CMSH/UNFK magic at 0x3C0FC000 is absent.
 # That is why the framebuffer backend cleared the screen but never drew a character.
 # debug=0x14e is the early-output mask the UniXNU boot-argument reference recommends.
-kernel_args = ["-v", "serial=3", "debug=0x14e"]
+# -enable_kprintf_spam is required on a DEVELOPMENT build: pexpert/arm/pe_kprintf.c
+# leaves disable_kprintf_output = true unless DEBUG or this argument is present, and
+# kprintf() returns immediately while it is set. Measured on bitra: D0K1 with it absent,
+# so the console backend was correct and kprintf never ran at all.
+kernel_args = ["-v", "serial=3", "debug=0x14e", "-enable_kprintf_spam"]
 # The green handoff bar means DarwinBoot finished; nothing after it is visible yet because
 # no console exists that early. The entry probe paints a blue band when the kernel entry code
 # runs with the MMU off and a magenta one just before the MMU is enabled, so a screen that
