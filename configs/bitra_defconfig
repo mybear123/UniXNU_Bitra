@@ -15,3 +15,10 @@ CONFIG_XNU_CRYPTO_BOOTSTRAP="prelinked"
 # CONFIG_XNU_NATIVE_RAM_BLOCK is not set
 # CONFIG_XNU_NATIVE_UFS is not set
 # CONFIG_XNU_NATIVE_ADRENO is not set
+# Without this the BCM2837 default PLATFORM_PANIC_LOG_PADDR (0x3c0fc000, a Raspberry Pi
+# address) is mapped and written unconditionally in check_for_panic_log(), which is the first
+# thing PE_create_console() does. Measured on bitra: execution stopped at
+# "ARM: before PE_create_console" and never returned. With the switch on, that function reads
+# "pram" from the device tree instead and returns early when the node is absent, so no
+# unmapped address is touched.
+CONFIG_XNU_DT_PANIC_REGION=y
