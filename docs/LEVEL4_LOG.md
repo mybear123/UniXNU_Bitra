@@ -119,3 +119,31 @@ Recovery: apply the patch to `.cache/xnu-work` by hand before building, or delet
 
 Note that a patch edit does force a re-prepare (the SHA changes); only discarding its effect
 without touching the file is the silent case.
+
+## 2026-11-15 — console: what is proven, and what is not
+
+Proven on hardware, with the entry probe disabled:
+
+- `serial_init()` runs and completes: the screen turns the backend's background colour, and
+  `fbcon_init` draws its own `FBCON SELFTEST OK` line. Mapping, geometry and glyph rendering
+  are therefore all correct.
+- Nothing else reaches the display. No `kprintf` text appears, and the one diagnostic line
+  the patch sends through `uart_sends_force_poll` does not appear either — which places the
+  fault before that call, not after it.
+
+Retracted reasoning: earlier attempts concluded the `serial=3` argument or
+`serial_do_transmit` was at fault. Those runs had the entry probe active, and the probe waits
+inside `_arm_init` immediately after `_serial_init` returns, so `switch_to_serial_console()`,
+`PE_create_console()`, `PE_init_printf()` and every `kprintf` after them never executed. The
+conclusion had no observation behind it.
+
+Next measurement: the patch now paints a white square the first time a character arrives from
+outside the self-test. A square means console output does reach the backend, so the display
+path is complete and only rendering after the first character is in question. No square means
+no kernel console output reaches this backend at all.
+
+Note on `initialize_screen()` (osfmk/console/video_console.c): `makeMapping` is
+`(kernel_map == VM_MAP_NULL) || (1 & v_baseAddr)`. At `serial_init` time `kernel_map` is
+already live, and this board's framebuffer base is aligned, so `makeMapping` is false and
+`v_baseAddr` is taken as a virtual address. That matters for the video console, not for this
+backend, which maps the physical address itself.
