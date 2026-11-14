@@ -228,3 +228,35 @@ an external character arrived.
 Consequence: the question is no longer "why is the backend not drawing" but "why did
 `PE_parse_boot_argn("serial")` not see the argument". The next build prints the string
 `PE_boot_args()` returns, which is exactly what the parser reads, beside the state line.
+
+## 2026-11-15 — the command line reaches the kernel intact
+
+Panel reading, vertical centre:
+
+```
+#1C1S1E0 OK
+#2C1S1E0 OK3 debug=0x14e]
+[-v serial=3 debug=0x14e]
+```
+
+The bracket contents are `PE_boot_args()` verbatim, and that is the exact string
+`PE_parse_boot_argn` reads. It is complete and correct: `-v serial=3 debug=0x14e`. Everything
+from the payload TOML through DarwinBoot's `CopyMem(Args->CommandLine, ...)` to
+`const_boot_args = *args` is working.
+
+(`#2C1S1E0 OK3 debug=0x14e]` is the first report's command line partially overwritten by the
+second report, because both used adjacent rows. Reports are now two rows apart.)
+
+Two facts now hold together awkwardly:
+
+1. the parser reads the right string, and
+2. `switch_to_serial_console()` never took effect, since `cons_ops_index` is still 1 at the
+   second `serial_init`.
+
+`cons_ops_index` is only ever set back to video by `switch_to_video_console()`, which nothing
+in this tree calls, so the switch was never undone — it never happened. That means
+`serial_console_enabled` was false when it ran.
+
+Which leaves exactly two causes: `PE_parse_boot_argn("serial")` returned false, or
+`serial_exists` was 0. The next build runs the same parse from this file and prints
+`R<found><value>`, separating those two.

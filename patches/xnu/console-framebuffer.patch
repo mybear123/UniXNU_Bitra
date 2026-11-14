@@ -7,28 +7,26 @@ Install a framebuffer backend for the serial console. DarwinBoot hands the GOP f
 over in boot_args and PE_init_platform saves it in PE_state.video, so no device-tree node or
 firmware call is needed: glyphs from XNU's own iso_font are expanded into that buffer.
 
-Measured on bitra: init turns the screen its background colour and draws its own self-test
-line, so the mapping reaches the scanned buffer and glyph rendering works. No kernel console
-output appears. The second serial_init, which runs after switch_to_serial_console() and
-PE_init_printf(), reports cons_ops_index = 1 and serial_console_enabled = 0, so the console
-was never switched and serial=3 had no effect.
+Measured on bitra: init turns the screen its background colour, draws a self-test line, and
+PE_boot_args() returns the expected "-v serial=3 debug=0x14e". The second serial_init, which
+runs after switch_to_serial_console() and PE_init_printf(), still reports cons_ops_index = 1
+and serial_console_enabled = 0. The command line is therefore reaching the kernel intact, and
+the question is whether the parser accepts it.
 
-The report therefore also prints the command line PE_boot_args() returns, because that is
-exactly the string PE_parse_boot_argn reads. The panel is punched-hole with rounded corners,
-so the lines sit at the vertical centre and one row apart.
+So the report also runs PE_parse_boot_argn("serial") itself and prints the result:
 
-Diagnostics:
-  #<n>  init call number
-  C<d>  cons_ops_index   0 = serial, 1 = video
-  S<d>  serial_do_transmit
-  E<d>  serial_console_enabled
-  [...] the kernel's command line
+  #<n>       init call number
+  C<d>       cons_ops_index   0 = serial, 1 = video
+  S<d>       serial_do_transmit
+  E<d>       serial_console_enabled
+  R<found><value>  this file's own PE_parse_boot_argn("serial") result
+  [...]      the command line PE_boot_args() returns
+
+The panel is punched-hole with rounded corners, so the lines sit at the vertical centre, and
+each report occupies two rows so the two do not overwrite each other.
 
 The background is not black: a black clear cannot be told apart from a panel that lost
-signal. init clears only once. The backend does not count its own report or self-test as
-received console output.
-
-Reached only when a serial boot argument carries SERIALMODE_OUTPUT (serial=3).
+signal. init clears only once, and the backend does not count its own output.
 
 Adapted from sing0626/UniXNU-marble, which does this for xnu-8796 on iOS 16.7.16 with the
 same boot_args handoff.
@@ -47,7 +45,7 @@ same boot_args handoff.
  kern_return_t serial_irq_enable(serial_device_t device);
 --- a/pexpert/arm/pe_serial.c
 +++ b/pexpert/arm/pe_serial.c
-@@ -697,6 +697,289 @@
+@@ -697,6 +697,303 @@
  	gPESF = fns;
  }
  
@@ -144,7 +142,10 @@ same boot_args handoff.
 +	if (fbcon_row + 1 >= fbcon_rows) {
 +		fbcon_row = (fbcon_rows > 4) ? fbcon_rows / 4 : 0;
 +	}
-+	fbcon_row += (calls > 1) ? 1 : 0;
++	fbcon_row += (calls > 1) ? 2 : 0;
++	if (fbcon_row + 2 >= fbcon_rows) {
++		fbcon_row = (fbcon_rows > 6) ? 1 : 0;
++	}
 +	for (int i = 0; i < n; i++) {
 +		fbcon_transmit_data((uint8_t)text[i]);
 +	}
@@ -156,9 +157,20 @@ same boot_args handoff.
 +	{
 +		const char *args = PE_boot_args();
 +		int shown = 0;
++		/*
++		 * Run the same parse arm_init.c runs and print its result, so "the string is right
++		 * but the parser said no" and "the parser said yes" are distinguishable.
++		 */
++		uint32_t parsed = 0;
++		boolean_t found = PE_parse_boot_argn("serial", &parsed, sizeof(parsed));
 +
 +		fbcon_col = 0;
 +		fbcon_row = (fbcon_row + 1 < fbcon_rows) ? fbcon_row + 1 : fbcon_row;
++		fbcon_transmit_data((uint8_t)'R');
++		fbcon_transmit_data((uint8_t)(found ? '1' : '0'));
++		fbcon_transmit_data((uint8_t)('0' + (int)(parsed & 0xf)));
++		fbcon_transmit_data((uint8_t)' ');
++		shown = 0;
 +		fbcon_transmit_data((uint8_t)'[');
 +		while (args != NULL && *args != 0 && shown < 40) {
 +			fbcon_transmit_data((uint8_t)*args);
@@ -337,7 +349,7 @@ same boot_args handoff.
  #if HIBERNATION
  /**
   * Transitions the serial driver into a mode that can be run in the hibernation
-@@ -771,8 +1054,29 @@
+@@ -771,8 +1068,29 @@
  
  	soc_base = pe_arm_get_soc_base_phys();
  
@@ -368,7 +380,7 @@ same boot_args handoff.
  	}
  
  	PE_parse_boot_argn("disable-uart-irq", &disable_uart_irq, sizeof(disable_uart_irq));
-@@ -1004,8 +1308,24 @@
+@@ -1004,8 +1322,24 @@
  static
  uart_putc_options_(char c, bool poll, bool force)
  {
