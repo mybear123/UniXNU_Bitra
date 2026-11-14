@@ -138,7 +138,13 @@ title = "iOS 16.5"
 # bitra's DRAM starts at 0x80000000; the size must match dts/bitra.dts and the retail variant.
 dram_size = "0x300000000"  # 12 GiB, /proc/meminfo MemTotal 11790156 kB
 timeout = 3
-kernel_args = ["-v"]
+# serial=3 is what routes kprintf to the registered serial backends. Without SERIALMODE_OUTPUT
+# in the argument, osfmk/arm/arm_init.c never calls switch_to_serial_console(), so every kprintf
+# goes to PE_create_console's console instead -- which on this board is installed over a buffer
+# that _PE_create_console then zeroes, because the CRBT/CMSH/UNFK magic at 0x3C0FC000 is absent.
+# That is why the framebuffer backend cleared the screen but never drew a character.
+# debug=0x14e is the early-output mask the UniXNU boot-argument reference recommends.
+kernel_args = ["-v", "serial=3", "debug=0x14e"]
 # The green handoff bar means DarwinBoot finished; nothing after it is visible yet because
 # no console exists that early. The entry probe paints a blue band when the kernel entry code
 # runs with the MMU off and a magenta one just before the MMU is enabled, so a screen that

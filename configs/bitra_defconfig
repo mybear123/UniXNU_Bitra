@@ -9,6 +9,9 @@ CONFIG_XNU_CRYPTO_BOOTSTRAP="prelinked"
 # switch its archive is built but never linked (build-xnu-4k-baseline.sh only adds
 # libRamBlock.a when XNU_NATIVE_RAM_BLOCK=1), so the kernel had no storage at all.
 # It requires XNU_NATIVE_AES, which the arch profile already sets.
-CONFIG_XNU_NATIVE_RAM_BLOCK=y
+# RAM_BLOCK needs the storage ABI bindings (IOBlockStorageDevice addresses from this
+# kernelcache) and ShengUfs for the _native_ufs_store_* hooks; enabling it alone fails to
+# link. Re-enable together with ShengUfs, the way alioth does.
+# CONFIG_XNU_NATIVE_RAM_BLOCK is not set
 # CONFIG_XNU_NATIVE_UFS is not set
 # CONFIG_XNU_NATIVE_ADRENO is not set

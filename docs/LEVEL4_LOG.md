@@ -70,3 +70,35 @@ os_abi = ["ipados-17.7.11-21H461", "ipados-27.0.1-24A446"]
 `NativeMobileDisplay.cpp:126` fails on `OSValueObject`'s `unused1` field — an iOS 16 versus
 iPadOS 17 header difference. No component in `components.toml` lists `ios-16.5-20F66`; all 28
 target iPadOS 17.7 or 27.0. The console path for xnu-8796 has to be written for this board.
+
+## 2026-11-15 — why the framebuffer console drew nothing
+
+The framebuffer backend cleared the screen (screen went black) but never drew a glyph.
+Root cause is not the backend, it is console selection:
+
+```c
+/* osfmk/arm/arm_init.c */
+const unsigned int serial_exists = serial_init();
+...
+if ((serialmode & SERIALMODE_OUTPUT) && serial_exists) {
+    serial_console_enabled = true;
+    (void)switch_to_serial_console();
+    disableConsoleOutput = FALSE;
+}
+PE_create_console();
+PE_init_printf(FALSE);
+```
+
+`serialmode` only becomes nonzero when a `serial=` boot argument is present. This board booted
+with `-v` alone, so `switch_to_serial_console()` was never called, `PE_create_console()` ran
+instead, and on this board it installs its console over a buffer it has just zeroed — the
+CRBT/CMSH/UNFK check at 0x3C0FC000 fails. Every `kprintf` went there, so the registered
+framebuffer backend never received a character.
+
+`serial_exists` is satisfied by the backend patch: `serial_init` returns 0 only when
+`soc_base == 0` (handled by the patch) or when `gPESF == NULL` (impossible once fbcon_probe
+registered). Both branches now return 1.
+
+Fix: `kernel_args = ["-v", "serial=3", "debug=0x14e"]`, the early-output combination from
+https://unixnu.com/zh/xnu/boot-arguments (serial=3 selects the serial console; debug=0x14e is
+the recommended early mask).
