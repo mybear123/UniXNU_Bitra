@@ -5,6 +5,15 @@ CONFIG_XNU_SOURCE_PTHREAD=y
 CONFIG_XNU_ARM_DT_PLATFORM=y
 CONFIG_XNU_ARMCPU=y
 CONFIG_XNU_CRYPTO_BOOTSTRAP="prelinked"
+# NativeAES subclasses Apple's IOAESAccelerator, so it needs that class's
+# constructor, metaclass and vtable addresses from the exact kernelcache it was
+# measured on. The bindings in scripts/data/native-aes-original-bindings.S were
+# measured against iPadOS 17.7.11 and are all zero in the 16.5 (20F66) cache, so
+# instantiating NativeAES jumps to address 0: "Instr=0" panic after
+# apfs_module_start. bitra has no IOAESAccelerator node to match either.
+# libkern/crypto/bitra_aes.c supplies the legacy CBC API from portable BearSSL
+# code instead, which needs no Apple ABI at all.
+# CONFIG_XNU_NATIVE_AES is not set
 # RAM root first: RamBlock is the block device the Data seed is published on. Without this
 # switch its archive is built but never linked (build-xnu-4k-baseline.sh only adds
 # libRamBlock.a when XNU_NATIVE_RAM_BLOCK=1), so the kernel had no storage at all.
