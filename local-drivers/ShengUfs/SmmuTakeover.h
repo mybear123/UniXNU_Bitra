@@ -43,53 +43,52 @@ static UfsSmmuPlan planUfsSmmuBank(uint16_t stream, uint64_t dma, uint64_t bytes
   if (count > 128) count = 128; // Firmware's reliably accessible groups only.
   if (bankFromTop >= banks - 1) {p.error = "no free context bank"; return p;}
   p.bank = banks - 1 - bankFromTop;
-  unsigned matches = 0;
+  unsigned matches = 0, ownSlot = 0xffffffffU;
   for (unsigned i = 0; i < count; ++i) {
     uint32_t smr = read(0x800 + 4 * i);
     if (!(smr & 0x80000000U)) {
-      if (!p.reuse) p.slot = i;
+      if (p.slot == 0xffffffffU) p.slot = i;
       continue;
     }
     uint32_t s2cr = read(0xc00 + 4 * i);
     uint32_t mask = (smr >> 16) & 0x7fff;
     bool match = ((smr ^ stream) & 0xffff & ~mask) == 0;
-    unsigned mappedBank = s2cr & 255;
     // SMMUv2 S2CR type field, bits 17:16: 0 FAULT, 1 TRANSLATE, 2 BYPASS.
     unsigned type = (s2cr >> 16) & 3;
-    bool bypass = type == 0;
-    // SM8250 hand-off leaves the UFS host's own stream-match entry pointing at a bypass
-    // context the bootloader programmed, usually bank 0 rather than the free top bank this
-    // planner would pick. UniXNU records exactly that for the other SM8250 boards and says
-    // the driver "reuses the bypass context the bootloader already programmed rather than
-    // building one" (docs/devices/alioth.md:240). Accept that bank instead of calling our
-    // own mapping a conflict; the checks below still require it to be bypass and VA64.
-    if (match && bypass && !mask && matches == 0 && !p.reuse) {
-      p.bank = mappedBank;
-    }
-    bool ourBank = mappedBank == p.bank;
     if (match) {
       ++matches;
-      if (matches > 1 || mask || !ourBank) {
+      if (matches > 1 || mask) {
         p.slot = i; p.smr = smr; p.s2cr = s2cr;
         p.error = "conflicting UFS stream mapping"; return p;
       }
-      p.reuse = true; p.slot = i;
-    } else if (type == 1 && ourBank) {
-      // Only a translating context can be said to hold this bank. This part reads a real
-      // BYPASS back as the FAULT encoding and leaves a stale CBNDX in unused slots
-      // (UniXNU docs/devices/alioth.md:239-240 records 0x000203ff with CBNDX 0xff), so a
-      // FAULT entry's bank byte carries no ownership information and treating it as ours
-      // refused the top bank on every slot that happened to read 0.
+      // A stream-match entry for our own SID already exists: the bootloader programmed the
+      // UFS host's bypass before hand-off. UniXNU records what its S2CR is worth on this
+      // part (docs/devices/alioth.md:240): "a TYPE=BYPASS S2CR reads back as FAULT", so the
+      // CBNDX it reports is not the bank the firmware actually used — adopting it landed on
+      // a translating context and failed with "reserved context bank not bypass". Keep this
+      // slot, because the SMR already routes our SID here, and let configureUfsSmmu program
+      // the S2CR and VA64 for the bank this planner selected. That is the documented
+      // sequence: reuse the context, then expose the stream.
+      ownSlot = i;
+      p.reuse = true;
+      continue;
+    }
+    if (type == 1) {
+      // A translating context holds its bank; a FAULT entry carries no ownership
+      // information (unused slots read FAULT with a stale CBNDX, alioth.md:239).
       p.slot = i; p.smr = smr; p.s2cr = s2cr;
       p.error = "reserved context bank already used"; return p;
     }
   }
+  if (ownSlot != 0xffffffffU) {
+    p.slot = ownSlot;
+  } else if (p.slot == 0xffffffffU) {
+    p.error = "no free stream-match group"; return p;
+  }
   uint32_t sctlr = read((p.pages + p.bank) * 4096);
-  if ((sctlr & 1) || (p.reuse && (sctlr || read(0x1000 + 4 * p.bank) != 0x10000 ||
-                                (read(0x1800 + 4 * p.bank) & ~1U)))) {
+  if (sctlr & 1) {
     p.error = "reserved context bank not bypass"; return p;
   }
-  if (p.slot == 0xffffffffU) p.error = "no free stream-match group";
   return p;
 }
 

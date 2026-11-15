@@ -61,3 +61,25 @@ why the byte is meaningless on FAULT (`docs/devices/alioth.md:239`): unused slot
 back as FAULT". Ownership is therefore only assertable for a translating context, so the test
 is now `type == 1 && mappedBank == p.bank`. The stream's own match path is unchanged: it still
 requires the target to be bypass and VA64.
+
+### Final shape: keep the slot, choose the bank
+
+Adopting the bank the existing S2CR reported landed on a translating context:
+
+```
+NATIVE_UFS smmu: reserved context bank not bypass slot=3 smr=0 s2cr=0
+```
+
+That follows from the same documented fact. The entry's SMR is ours (`0x800000e0`, SID 0xe0,
+mask 0) but its S2CR reads as FAULT, and on this part that is also what a real BYPASS reads
+back, so its CBNDX byte is not the bank the firmware used. `alioth.md:240` describes the
+sequence the driver should follow — "reuses an existing bypass context and writes VA64 before
+exposing a new stream" — which means: keep the stream-match slot that already routes our SID,
+and program the S2CR and VA64 for the bank the planner chose.
+
+The planner now:
+
+* keeps a single matching SMR as `ownSlot` and marks the plan reusable, without adopting its
+  CBNDX;
+* treats only a TRANSLATE entry as holding a bank (a FAULT entry carries no ownership);
+* refuses when the chosen bank's sctlr has M set, or when a second masked SMR also matches.
