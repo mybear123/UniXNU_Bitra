@@ -1,0 +1,7 @@
+#!/bin/bash
+# dwarfdump shim for Linux, in the spirit of UniXNU's scripts/linux/xcrun.
+#
+# scripts/audit-storage-interface.py calls `xcrun dwarfdump --name=<class> --show-children`
+# to read a compiled class's DWARF byte size. There is no Apple dwarfdump here; llvm-dwarfdump
+# accepts the same two options and prints DW_AT_byte_size in the form the audit's regex reads.
+exec llvm-dwarfdump "$@"
