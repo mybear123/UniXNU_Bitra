@@ -53,7 +53,18 @@ static UfsSmmuPlan planUfsSmmuBank(uint16_t stream, uint64_t dma, uint64_t bytes
     uint32_t s2cr = read(0xc00 + 4 * i);
     uint32_t mask = (smr >> 16) & 0x7fff;
     bool match = ((smr ^ stream) & 0xffff & ~mask) == 0;
-    bool ourBank = ((s2cr >> 16) & 3) == 0 && (s2cr & 255) == p.bank;
+    unsigned mappedBank = s2cr & 255;
+    bool bypass = ((s2cr >> 16) & 3) == 0;
+    // SM8250 hand-off leaves the UFS host's own stream-match entry pointing at a bypass
+    // context the bootloader programmed, usually bank 0 rather than the free top bank this
+    // planner would pick. UniXNU records exactly that for the other SM8250 boards and says
+    // the driver "reuses the bypass context the bootloader already programmed rather than
+    // building one" (docs/devices/alioth.md:240). Accept that bank instead of calling our
+    // own mapping a conflict; the checks below still require it to be bypass and VA64.
+    if (match && bypass && !mask && matches == 0 && !p.reuse) {
+      p.bank = mappedBank;
+    }
+    bool ourBank = bypass && mappedBank == p.bank;
     if (match) {
       ++matches;
       if (matches > 1 || mask || !ourBank) {

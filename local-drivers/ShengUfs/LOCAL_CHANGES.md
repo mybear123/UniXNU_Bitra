@@ -26,3 +26,21 @@ The change is one helper plus two call sites:
 
 Nothing else differs from the pin. `--local-module driver:ShengUfs=drivers/ShengUfs` in the
 board's local inputs selects this copy; delete it and the pinned upstream is used again.
+
+## `SmmuTakeover.h`: adopt the bootloader's bypass bank
+
+`planUfsSmmuBank` insists the stream's existing stream-match entry point at the bank it just
+chose (the top free one). SM8250 hands the UFS host over with that entry already active,
+`SMR` valid and `S2CR` pointing at a **bypass** context, usually bank 0 — not the top bank —
+so the planner reported its own mapping as a conflict:
+
+```
+NATIVE_UFS smmu: conflicting UFS stream mapping slot=3 smr=800000e0 s2cr=0
+```
+
+`docs/devices/alioth.md:240` states the rule for this SoC: "The UFS bypass is adopted, not
+built ... there is no stream-match entry for the UFS host ... NativeUfs therefore reuses an
+existing bypass context". The change keeps every other assertion (the bank must still be
+bypass, `sctlr` must be clean, VA64 must already be set) and only lets the first
+non-masked match with a bypass target move `p.bank` onto that target before `ourBank` is
+evaluated. More than one match, a masked match, or a translating target are still conflicts.
