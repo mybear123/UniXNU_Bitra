@@ -61,7 +61,10 @@ Deleting the recipes alone is worse: the archive stage runs *before* the XNU bui
 | DarwinBoot handoff | OK | `DARWINBOOT: ARM64 va=… pa=… args=… entry=… owned=…`, green bar |
 | **Framebuffer console** | OK | `kprintf initialized`, paced and readable |
 | prelink | OK | 55,603,200-byte kernel.macho, 30 components, 65319 bindings |
-| Kernel runs deep | OK | pmap, zones, OSLog, Scheduler, BANK, FIPS POST all pass |
+| AMFI accepts launchd and dyld | OK | no `unsuitable CT policy`, exec proceeds to `check_np` |
+| **UFS root mount** | OK | `NativeUfs: published OS`, `BSD root: disk3s1`, `apfs: mountroot called!` |
+| launchd exec | OK | `load_init_program: attempting to load /sbin/launchd` runs |
+| dyld shared region | **blocked** | `check_np(...) vm_shared_region_start_address() failed` |
 
 ## Boot arguments
 
@@ -104,9 +107,55 @@ the reason stays readable.
 | boot stalled at `Initializing serial KDP` | `serial_console_enabled_device()` gate |
 | prelink refused on inline Libm constants | `scripts/prelink-libm-pools.py`, 1228-byte pool at `+0x1054..+0x1520` |
 
-## Current blocker
+## Current state (2026-11-15 20:20, flashed boot-trustcache3.img, sha256 eefde20a…)
 
-Panic `failed to get mix-n-match policy`. It comes from the prelinked AppleImage4, which reads
+Storage, root mount and AMFI all pass. The stop is dyld's shared region, with no panic.
+
+Measured, in boot order:
+
+```
+NativeUfs: SystemOS volume 556915A0-5005-4DE5-B3E4-6B489DBB4C1A ready
+NativeUfs: published OS
+Got boot device = IOService:/NativeUfs/NativeUfsBlock/IOBlockStorageDriver/Native OS Media/
+  IOGUIDPartitionScheme/Untitled 101/AppleAPFSContainerScheme/AppleAPFSMedia/
+  AppleAPFSContainer/Sydney20F66.D22D2210S01
+BSD root: disk3s1, major 1, minor 6
+apfs_vfsop_mountroot:2740: apfs: mountroot called!
+handle_mount:765: disk3s1 vol-uuid: 97A3EB1A-5218-4936-BC85-9574EC2CC9
+load_init_program: attempting to load /sbin/launchd
+shared_region: ... [(launchd)] check_np(0x16f8cbbb0) vm_shared_region_start_address() failed
+```
+
+AMFI accepts `/sbin/launchd` and `/usr/lib/dyld`: the `trust_cache = "device:bitra-trust.bundle"`
+key in `[payload]` is documentation only, nothing reads it — the bundle reaches the image solely
+through `--trust-cache FILE` (`scripts/unixnu/payload.py:122-129`). Built without the flag,
+`payload.json` records `trust_cache_sha256: None` and the boot panics at
+`AMFI: '/sbin/launchd': unsuitable CT policy 0 for this platform/device`.
+
+The shared cache lives in the SystemOS cryptex, so `/System/Cryptexes/OS` must be mounted before
+launchd starts. Same situation, same fix as `sirius-huajifruit`:
+
+> Building the ARM64 series' owner SystemOS mount (OWNER_CACHE_MOUNT, OWNER_CACHE_STARTUP,
+> OWNER_UNION_SYSTEMOS, with BRINGUP_OWNER_CACHE as the uke port has it) and answering its two
+> block hooks from the board's own block driver (sirius-allow-unverified=1) mounts the cryptex as
+> a union over / before launchd starts; dyld then opens the cache.
+
+Two further gaps this boot exposed, both independent of the shared region:
+
+- `Failed to open swap file 30` / `vm_swap_create_file failed @ 18 secs` — no swap device.
+- `apfs_find_named_root_snapshot_xid:1925: disk3s1 failed to retrieve default root snapshot xid:
+  No such file or directory (2)` and `failed to find named root snapshot: Need authenticator (81)`,
+  with `apfs_extract_root_hash_arm:12124: could not retrieve system-volume-auth-blob from device
+  tree`. The volume mounts anyway (`handle_mount:765`, `nx_volume_group_update:7903`), so this is
+  the sealed-snapshot path, not the mount.
+
+Also off and needed later: `CONFIG_XNU_NATIVE_CS_HASH_CACHE` (default 0). Per the sirius record,
+registering the cache's code signature returns 85 (EBADEXEC) on a 4 KiB kernel until that switch
+is on, because iPadOS signs code in 16 KiB pages.
+
+## Superseded blocker (kept for the mechanism)
+
+`failed to get mix-n-match policy` from the prelinked AppleImage4, which reads
 `/chosen/manifest-properties`. `amfi_get_out_of_my_way=1` does not help: the failure is in the
 image validator, before AMFI.
 
