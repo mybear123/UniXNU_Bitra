@@ -299,6 +299,30 @@ bytes = { BNCH = "00000000000000000000000000000000000000000000000000000000000000
 # ShengPlatformPower-equivalent provider plus sheng-pmgr=2, then remove this key. Deferred in
 # docs/AMFI_PMGR.md ("Deferred: the real PMGR bridge").
 #
+# Measured on bitra 2026-11-15: with this property the boot passes the AMFI panic and stops at
+# "Failed to mount root device" @IOKitBSDInit.cpp, which is the expected no-root stop. Full
+# mechanism, evidence trail and consequences: docs/AMFI_PMGR.md.
+#
+# UniXNU docs that prescribe this exact input for a board with no PMGR driver:
+# - docs/devices/d1x.md:492 "The ADT declares vmm-present=1 so AMFI does not wait for a PMGR
+#   that this board does not have."
+# - docs/devices/evb10.md:52, docs/devices/orangepi5.md:41, docs/devices/opi5plus.md:623.
+#
+# WARNING, this is not a free switch. MobileGestalt then answers IsVirtualDevice for the whole
+# system, which costs (all from UniXNU docs/devices):
+# - brightness: CoreBrightness selects VMBLControl and drops every brightness request; the
+#   documented fix patches only backboardd's initBLControl: to 1 (aston.md:309, sheng-*.md).
+#   Recorded for iPadOS 27/macOS 27.3; unverified on our iOS 16.5.
+# - framebuffer: QuartzCore presents half-float, so ca-fb-8bit=1 is needed to get 8-bit BGRA.
+# - Wi-Fi: the capability is then read from /chosen/mac-address-wifi0 instead of the wireless
+#   stack, and MobileGestalt caches the answer on the Data volume at first boot (evb10.md:463).
+# - watchdogd: the opposite way round, declaring the VM is what stops it trapping three times
+#   and panicking on the third exit (evb10.md:52).
+#
+# The complete fix that restores entitlements is a real ApplePMGRNub from a
+# ShengPlatformPower-equivalent provider plus sheng-pmgr=2, then remove this key. Deferred in
+# docs/AMFI_PMGR.md ("Deferred: the real PMGR bridge").
+#
 # The OS profile supplies only kern.maxvnodes under [adt.defaults.u32]; the table is merged per
 # key, so only this entry is added.
 [adt.defaults.u32]
