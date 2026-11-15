@@ -171,7 +171,7 @@ volume = "BITRAESP"
 # beside the shim (112 B) and the 3 MiB firmware volume, so it cannot exceed what is left.
 # Contents here are two files: kernel.macho 17 MiB and kernel.macho.adt. 64 MiB leaves
 # room for the trust cache, a Data seed and the GPU addon later without crossing 96 MiB.
-size_mib = 64
+size_mib = 92
 loader = "firmware"
 title = "iOS 16.5"
 # bitra's DRAM starts at 0x80000000; the size must match dts/bitra.dts and the retail variant.

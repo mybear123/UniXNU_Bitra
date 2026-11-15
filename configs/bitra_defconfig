@@ -69,19 +69,6 @@ CONFIG_XNU_OWNER_CACHE_STARTUP=y
 CONFIG_XNU_OWNER_UNION_SYSTEMOS=y
 # The SystemOS window's own signed volume UUID, from this board's policy header.
 CONFIG_XNU_OWNER_CACHE_VOLUME_UUID="556915A0-5005-4DE5-B3E4-6B489DBB4C1A"
-# The Data volume must exist before launchd gets anywhere: on the sirius port the first boot
-# after the cryptex mounted panicked with "mount[3] exited" because there was no /private/var.
-# seed/data-seed.dbr is the official 32 MiB APFS seed from the mondrian port (same iOS 16 and
-# UFS owner-cache chain), sha256 5fd2f3566e989d11cde74289151888392615a4771e5b616ff5e98ca3b24ffc03,
-# volume OwnerData 6DCCF70A-6FD6-403E-ACED-95313CD7CBB8, both read back from the file itself.
-# A 32 MiB seed stays under NativeRamBlock's 2 GiB switch, so it ships as sparse pages.
-# build-xnu-4k-baseline.sh:432 refuses the Data mount without the authenticated owner
-# boot-manifest startup, which builds offline-owner-boot-manifest.patch and needs the OS
-# volume UUID of the signed policy (this board's OS.policy.bin).
-CONFIG_XNU_OWNER_BOOT_MANIFEST=y
-CONFIG_XNU_OWNER_ROOT_VOLUME_UUID="97A3EB1A-5218-4936-BC85-9574EC2C8CC9"
-CONFIG_XNU_OWNER_DATA_MOUNT=y
-CONFIG_XNU_OWNER_DATA_VOLUME_UUID="6DCCF70A-6FD6-403E-ACED-95313CD7CBB8"
 CONFIG_XNU_OWNER_DATA_UFS=n
 # build-xnu-4k-baseline.sh:398 gates the mount on real owner root enforcement, and :302-308
 # chains that to OWNER_ROOT_AUDIT plus either SOURCE_STORAGE or NATIVE_VIRTIO_BLOCK. The

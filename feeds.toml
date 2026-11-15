@@ -13,3 +13,28 @@ name = "sm8250"
 kind = "soc"
 git = "https://github.com/Pistachio-Project/UniXNU-sm8250-common"
 commit = "13f1d8739a742ebe93e7847b8547ab99bcde5b34"
+
+# The UFS driver. The catalog's ShengUfs component ID stays; only the source identity changes,
+# which is how the alioth board documents the same swap (porting.toml, storage area: "The
+# ShengUfs component ID resolves to the community repository FFT-infra/NativeUfs-alioth, the
+# maintainer's fork, not to UniXNU/ShengUfs").
+#
+# Why the fork: upstream ShengUfs is the SM8550 driver. Its apps-SMMU stream is hard-coded to
+# 0x60 (sheng's value), while SM8250 routes the UFS host through 0xe0 and 0x4e0, so the SMR/S2CR
+# write does not read back and the driver panics at bring-up. The fork carries
+# native-ufs-stream / native-ufs-stream2 for exactly that. It also drops sheng's DPU and Wi-Fi
+# arguments, which this board has no use for.
+[[source]]
+name = "ShengUfs"
+kind = "driver"
+git = "https://github.com/FFT-infra/NativeUfs-alioth"
+commit = "355d174c6dcf42abea0bf5bf093fe4af0bbd2cbe"
+
+# RamBlock's Data transport imports native_ufs_store_write_cached and
+# ml_static_mfree_prepare. The catalog's 2026-10-20 revision predates that split; the
+# 2026-11-12 one is what the alioth board builds against.
+[[source]]
+name = "RamBlock"
+kind = "driver"
+git = "https://github.com/UniXNU/RamBlock"
+commit = "00a6e5dd6bb1709e817e13daec7986308cfb6d0f"

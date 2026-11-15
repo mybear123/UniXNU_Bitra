@@ -197,6 +197,23 @@ def main() -> int:
     for symbol in (CONSTRUCTOR + '1EPK11OSMetaClass', CONSTRUCTOR + '2EPK11OSMetaClass'):
         bindings.setdefault(symbol, int(pin['protected_constructor'], 16) + slide)
 
+    # The alioth UFS fork uses OSDynamicCast(IOMedia, ...) in its whole-userdata rename
+    # thread, where upstream ShengUfs casts to IOService. That makes the driver import
+    # IOMedia::metaClass, the one metaclass of the seven it needs that the kernel does not
+    # export (IORegistryEntry, IOPlatformExpertDevice, OSData, OSNumber, OSString and
+    # IOService all resolve). It is measured from the same IOStorageFamily closure as the
+    # class above:
+    #   scripts/measure-io-media-metaclass.py --tree TREE --kernelcache CACHE
+    # located the class's dispatch table at 0xfffffff006c76520 by matching 156 of its 191
+    # slot names against kernel exports, then read the adrp+add pair of slot 7
+    # (__ZNK7IOMedia12getMetaClassEv), which resolves to 0xfffffff007a052e8 in __DATA.
+    # Two neighbouring tables also match the anchors; they are the IOStorage base class and
+    # IOMediaBSDClient, and their kext-owned slots stop at 179 and 159, while this one runs to
+    # the class's last declared slot 190.
+    io_media_metaclass = pin.get('io_media_metaclass')
+    if io_media_metaclass:
+        bindings.setdefault('__ZN7IOMedia9metaClassE', int(io_media_metaclass, 16) + slide)
+
     assembly = OUT / 'original-bindings.S'
     assembly.write_text(''.join(f'.globl {name}\n.set {name}, {value:#x}\n'
                                for name, value in sorted(bindings.items())))

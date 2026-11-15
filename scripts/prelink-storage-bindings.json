@@ -248,5 +248,7 @@
   ],
   "source": "prelink closure of the original kernelcache",
   "vtable": "0xfffffff006c73f50",
-  "vtable_address_point": "0xfffffff006c73f60"
+  "vtable_address_point": "0xfffffff006c73f60",
+  "io_media_metaclass": "0xfffffff007a052e8",
+  "io_media_notes": "measured by scripts/measure-io-media-metaclass.py from the same IOStorageFamily closure; dispatch table 0xfffffff006c76520 identified by 156 of 191 slot names matching kernel exports, terminal kext-owned slot 190; metaclass from slot 7 getMetaClass adrp+add"
 }
