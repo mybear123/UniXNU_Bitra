@@ -44,3 +44,20 @@ existing bypass context". The change keeps every other assertion (the bank must 
 bypass, `sctlr` must be clean, VA64 must already be set) and only lets the first
 non-masked match with a bypass target move `p.bank` onto that target before `ourBank` is
 evaluated. More than one match, a masked match, or a translating target are still conflicts.
+
+### Follow-up: a FAULT entry cannot claim a bank
+
+Adopting the bootloader's bank exposed a second wrong assumption. `ourBank` treated any
+entry whose S2CR bank byte matched as holding that bank, so with `p.bank = 0` every unused
+slot — FAULT, bank byte 0 — looked reserved:
+
+```
+NATIVE_UFS smmu: reserved context bank already used slot=6 smr=84020820 s2cr=0
+```
+
+That slot's SID is 0x0820 with mask 0x0402, so it is not the UFS stream at all. UniXNU records
+why the byte is meaningless on FAULT (`docs/devices/alioth.md:239`): unused slots read
+`0x000203ff`, "which is FAULT with CBNDX 0xff left in the low byte", and a real BYPASS "reads
+back as FAULT". Ownership is therefore only assertable for a translating context, so the test
+is now `type == 1 && mappedBank == p.bank`. The stream's own match path is unchanged: it still
+requires the target to be bypass and VA64.

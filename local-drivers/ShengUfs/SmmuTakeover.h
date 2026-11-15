@@ -54,7 +54,9 @@ static UfsSmmuPlan planUfsSmmuBank(uint16_t stream, uint64_t dma, uint64_t bytes
     uint32_t mask = (smr >> 16) & 0x7fff;
     bool match = ((smr ^ stream) & 0xffff & ~mask) == 0;
     unsigned mappedBank = s2cr & 255;
-    bool bypass = ((s2cr >> 16) & 3) == 0;
+    // SMMUv2 S2CR type field, bits 17:16: 0 FAULT, 1 TRANSLATE, 2 BYPASS.
+    unsigned type = (s2cr >> 16) & 3;
+    bool bypass = type == 0;
     // SM8250 hand-off leaves the UFS host's own stream-match entry pointing at a bypass
     // context the bootloader programmed, usually bank 0 rather than the free top bank this
     // planner would pick. UniXNU records exactly that for the other SM8250 boards and says
@@ -64,7 +66,7 @@ static UfsSmmuPlan planUfsSmmuBank(uint16_t stream, uint64_t dma, uint64_t bytes
     if (match && bypass && !mask && matches == 0 && !p.reuse) {
       p.bank = mappedBank;
     }
-    bool ourBank = bypass && mappedBank == p.bank;
+    bool ourBank = mappedBank == p.bank;
     if (match) {
       ++matches;
       if (matches > 1 || mask || !ourBank) {
@@ -72,7 +74,12 @@ static UfsSmmuPlan planUfsSmmuBank(uint16_t stream, uint64_t dma, uint64_t bytes
         p.error = "conflicting UFS stream mapping"; return p;
       }
       p.reuse = true; p.slot = i;
-    } else if (ourBank) {
+    } else if (type == 1 && ourBank) {
+      // Only a translating context can be said to hold this bank. This part reads a real
+      // BYPASS back as the FAULT encoding and leaves a stale CBNDX in unused slots
+      // (UniXNU docs/devices/alioth.md:239-240 records 0x000203ff with CBNDX 0xff), so a
+      // FAULT entry's bank byte carries no ownership information and treating it as ours
+      // refused the top bank on every slot that happened to read 0.
       p.slot = i; p.smr = smr; p.s2cr = s2cr;
       p.error = "reserved context bank already used"; return p;
     }
