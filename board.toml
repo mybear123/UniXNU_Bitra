@@ -200,7 +200,7 @@ timeout = 3
 # UniXNU documents the same value for the other SM8250 boards (docs/devices/alioth.md:225).
 kernel_args = ["-v", "serial=3", "debug=0x14e", "-enable_kprintf_spam", "amfi_get_out_of_my_way=1", # native-ufs-diagnostics=1 makes rootDiagnosticFailure print the full stage table and
 # panic with it, instead of only the one-line "root preparation failed phase=N window=M".
-"native-ufs-root=1", "native-ufs-stream=0xe0", "native-ufs-diagnostics=1",
+"native-ufs-root=1", "native-ufs-stream=0xe0", "native-ufs-stream2=0x4e0", "native-ufs-diagnostics=1",
 # rd=md0-ramblock makes bsd_rooted_ramdisk() true, which is the only way past
 # "rootvp not authenticated" on a non-macOS boot: bsd_init requires a sealed root unless
 # the rd argument starts with RAMDEV ("md0"). UniXNU records this exact panic and the fix

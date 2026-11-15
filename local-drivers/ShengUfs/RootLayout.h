@@ -11,17 +11,20 @@ struct RootWindow {
 
 struct RootLayout {
   uint64_t userdataFirst, userdataLast;   // 4096-byte LBAs on LUN 0
+  uint32_t lbaBytes;                      // Logical block size reported by the device
+  uint8_t typeGuid[16];                   // GPT partition type GUID, on-disk byte order
+  uint8_t uniqueGuid[16];                 // GPT partition unique GUID, on-disk byte order
   uint64_t imageBytes;                    // size of the flashed root image from the manifest (0 when none)
   uint64_t gptEntriesLba;                 // GPT facts recorded for the persistent store's before/after comparison
   uint32_t gptHeaderCrc, gptEntriesCrc, gptEntryCount;
   uint32_t windows;
   RootWindow window[4];
-  uint32_t objects;                       // version 2: data the kernel reads itself (policy tables, firmware)
-  RootWindow object[4];
   uint32_t manifestStatus;                // 0 ok, 1 no manifest magic, 2 bad version/count, 3 hash, 4 bounds, 5 names, 6 overlap, 7 attributes
   uint32_t magic0, magic1;                // first 8 bytes of the partition's first block
   uint32_t ext4Magic;                     // 16 bits at byte 1080 of the partition (0xef53 on Linux ext4)
   uint32_t ext4Blocks;                    // s_blocks_count_lo at byte 1028
+  uint32_t f2fsMagic;                     // 32 bits at byte 1024 of the partition (0xF2F52010 on Android F2FS)
+  uint32_t hfsMagic;                      // big-endian 16 bits at byte 1024 (0x482b HFS+, 0x4858 HFSX)
 };
 
 static uint8_t gScratch[kDataMax];
@@ -34,6 +37,34 @@ static uint32_t le32 (const uint8_t *at)
 static uint64_t le64 (const uint8_t *at)
 {
   return uint64_t (le32 (at)) | (uint64_t (le32 (at + 4)) << 32);
+}
+
+// Format one bounded block window as 16-byte hexadecimal lines. logicalBase is
+// the partition-relative byte offset of block[0], so a second 4 KiB block starts
+// at 0x1000 even though this function receives only that block.
+[[maybe_unused]] static int rootHexWindow (char *out, size_t capacity, const uint8_t *block,
+                                           uint32_t blockBytes, uint32_t offset, uint32_t bytes,
+                                           uint64_t logicalBase)
+{
+  if (!out || !capacity || !block || offset > blockBytes || bytes > blockBytes - offset) return 0;
+  size_t used = 0;
+  for (uint32_t at = offset; at < offset + bytes; at += 16) {
+    unsigned count = offset + bytes - at;
+    if (count > 16) count = 16;
+    int written = snprintf (out + used, capacity - used, "+%08llx:",
+                            (unsigned long long) (logicalBase + at));
+    if (written < 0 || size_t (written) >= capacity - used) return 0;
+    used += size_t (written);
+    for (unsigned index = 0; index < count; ++index) {
+      written = snprintf (out + used, capacity - used, " %02x", block[at + index]);
+      if (written < 0 || size_t (written) >= capacity - used) return 0;
+      used += size_t (written);
+    }
+    written = snprintf (out + used, capacity - used, "\n");
+    if (written < 0 || size_t (written) >= capacity - used) return 0;
+    used += size_t (written);
+  }
+  return int (used);
 }
 
 // GPT uses the reflected IEEE CRC32 polynomial. The header CRC field is zero
@@ -136,6 +167,9 @@ static bool findRootLayout (RootLayout *layout, const char **why)
       }
       layout->userdataFirst = le64 (entry + 32);
       layout->userdataLast = le64 (entry + 40);
+      layout->lbaBytes = 4096;
+      memcpy (layout->typeGuid, entry, 16);
+      memcpy (layout->uniqueGuid, entry + 16, 16);
       found = true;
     }
   }
@@ -155,14 +189,14 @@ static bool findRootLayout (RootLayout *layout, const char **why)
   layout->magic1 = le32 (gScratch + 4);
   layout->ext4Magic = uint32_t (gScratch[1080]) | (uint32_t (gScratch[1081]) << 8);
   layout->ext4Blocks = le32 (gScratch + 1028);
+  layout->f2fsMagic = le32 (gScratch + 1024);
+  layout->hfsMagic = (uint32_t (gScratch[1024]) << 8) | gScratch[1025];
   layout->manifestStatus = 1;
   if (layout->magic0 == 0x474e4853U && layout->magic1 == 0x544f4f52U) {        // "SHNGROOT"
     uint32_t version = le32 (gScratch + 8), n = le32 (gScratch + 12);
     uint64_t imageBytes = le64 (gScratch + 16);
     layout->manifestStatus = 2;
-    // Version 1 holds windows only. Version 2 adds data objects (flags 3, 4096-byte blocks), which are read
-    // by the kernel and never published as block devices; a version 1 parser refuses such a manifest.
-    if ((version == 1 && n && n <= 4) || (version == 2 && n && n <= 8)) {
+    if (version == 1 && n && n <= 4) {
       SHA256_CTX context;
       uint8_t digest[32];
       SHA256_Init (&context);
@@ -176,14 +210,12 @@ static bool findRootLayout (RootLayout *layout, const char **why)
         for (uint32_t index = 0; index < n && bounds; index++) {
           const uint8_t *entry = gScratch + 24 + 128 * index;
           uint64_t offset = le64 (entry + 32), size = le64 (entry + 40);
-          const bool isWindow = le32 (entry + 48) == 512 && le32 (entry + 52) == 1;
-          const bool isObject = version == 2 && le32 (entry + 48) == 4096 && le32 (entry + 52) == 3;
-          if ((offset & 4095) || offset < 4096 || (isWindow && (size & 511)) || !size || offset >= imageBytes ||
+          if ((offset & 4095) || offset < 4096 || (size & 511) || !size || offset >= imageBytes ||
               size > imageBytes - offset || ((size + 4095) & ~4095ULL) > imageBytes - offset) {
             bounds = false;
             break;
           }
-          if ((!isWindow && !isObject) || (isWindow && layout->windows == 4) || (isObject && layout->objects == 4)) {
+          if (le32 (entry + 48) != 512 || le32 (entry + 52) != 1) {
             layout->manifestStatus = 7; bounds = false; break;
           }
           unsigned length = 0;
@@ -191,8 +223,8 @@ static bool findRootLayout (RootLayout *layout, const char **why)
           if (!length || length == 32 || entry[length] != 0) {
             layout->manifestStatus = 5; bounds = false; break;
           }
-          for (uint32_t prior = 0; prior < layout->windows + layout->objects; ++prior) {
-            const RootWindow &other = prior < layout->windows ? layout->window[prior] : layout->object[prior - layout->windows];
+          for (uint32_t prior = 0; prior < index; ++prior) {
+            const RootWindow &other = layout->window[prior];
             if (!strcmp (reinterpret_cast<const char *> (entry), other.name)) {
               layout->manifestStatus = 5; bounds = false; break;
             }
@@ -203,22 +235,16 @@ static bool findRootLayout (RootLayout *layout, const char **why)
             }
           }
           if (!bounds) break;
-          RootWindow &slot = isWindow ? layout->window[layout->windows++] : layout->object[layout->objects++];
-          memcpy (slot.name, entry, 32);
-          slot.name[31] = 0;
-          slot.offset = offset;
-          slot.size = size;
-          memcpy (slot.sha256, entry + 56, 32);
-        }
-        if (bounds && !layout->windows) {
-          layout->manifestStatus = 7;
-          bounds = false;
+          memcpy (layout->window[index].name, entry, 32);
+          layout->window[index].name[31] = 0;
+          layout->window[index].offset = offset;
+          layout->window[index].size = size;
+          memcpy (layout->window[index].sha256, entry + 56, 32);
         }
         if (bounds) {
+          layout->windows = n;
           layout->imageBytes = imageBytes;
           layout->manifestStatus = 0;
-        } else {
-          layout->windows = layout->objects = 0;
         }
       }
     }

@@ -1,16 +1,33 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // Shared production command path. Included inside the root transport namespace.
 // The host harness replaces only MMIO, DMA synchronization, clock and lock primitives.
+/* The calling kernel thread's id, for the lock-owner record. Kept in one place so the host
+ * harnesses can supply their own definition instead of pulling in <kern/thread.h>. */
+static uint64_t ufsThreadId (void)
+{
+  return (uint64_t)thread_tid (current_thread ());
+}
+
 struct HardwareTransferPort {
   uint64_t deadline;
-  uint32_t doorbell () { return read32 (gHost.hc, 0x58); }
-  uint32_t interrupt () { return read32 (gHost.hc, 0x20); }
+  uint32_t lastDb = 0, lastIs = 0, lastOcs = 0;
+  uint32_t doorbell () { native_ufs_diag_step = 1; return lastDb = read32 (gHost.hc, 0x58); }
+  uint32_t interrupt () { native_ufs_diag_step = 2; return lastIs = read32 (gHost.hc, 0x20); }
   uint32_t completedOcs () {
+    native_ufs_diag_step = 3;
     cacheInvalidate (gHost.virt, 64);
-    return *reinterpret_cast<volatile uint32_t *> (gHost.virt + 8) & 0xff;
+    return lastOcs = *reinterpret_cast<volatile uint32_t *> (gHost.virt + 8) & 0xff;
   }
   bool expired () { return mach_absolute_time () >= deadline; }
-  void delay () { IODelay (2); }
+  void delay () {
+    /* A transfer that stops inside this loop is the interesting case: publish the counters here so
+     * the console shows how far the last poll got. */
+    native_ufs_last_db = lastDb;
+    native_ufs_last_is = lastIs;
+    native_ufs_last_ocs = lastOcs;
+    native_ufs_diag_step = 4;
+    spinMicroseconds (2);
+  }
 };
 
 static void putBe32 (uint8_t *at, uint32_t value)
@@ -28,7 +45,7 @@ static uint32_t loadBe32 (const uint8_t *at)
 
 // Issue the UPIU already placed at gHost.virt + kUcdOffset through request slot 0. `direction` is
 // the UTRD data direction (0 none, 1 from host, 2 to host). Direction 1 is reachable only through hostWrite4k, which
-// confines it to the persistent store window. Returns the overall command status
+// confines it to the selected store/log or whole-userdata window. Returns the overall command status
 // (0 = completed) in *ocs. Timeout/fatal status quarantines the allocation.
 static IOReturn hostSubmit (uint32_t direction, uint32_t dataBytes, uint32_t timeoutUs, uint32_t *ocs)
 {
@@ -79,12 +96,22 @@ static IOReturn hostSubmit (uint32_t direction, uint32_t dataBytes, uint32_t tim
   hostWrite (0x20, 1);  // Acknowledge completion only; preserve error evidence.
   HardwareTransferPort port;
   clock_interval_to_deadline (timeoutUs, kMicrosecondScale, &port.deadline);
+  native_ufs_diag_type = gRootDiagnostic.type;
+  native_ufs_diag_opcode = gRootDiagnostic.opcode;
+  native_ufs_diag_lba = gRootDiagnostic.lba;
+  native_ufs_diag_step = 0;
   hostWrite (0x58, 1);
   UfsTransferPoll state;
   UfsTransferEnd end = pollUfsTransfer (port, state);
   gRootDiagnostic.polls = state.polls;
   gRootDiagnostic.dbSeen = state.doorbellSeen;
   gRootDiagnostic.isSeen = state.interruptSeen;
+  /* Published before the status is returned, so a transfer that later stops mid-poll still
+   * leaves the counters of the last one it started. */
+  native_ufs_last_polls = state.polls;
+  native_ufs_last_db = state.doorbellSeen;
+  native_ufs_last_is = state.interruptSeen;
+  native_ufs_last_ocs = state.ocs;
   *ocs = state.ocs;
   if (end != UfsTransferEnd::Completed) {
     // No cancel/reset/retry: the controller may still own the buffer, even
@@ -208,6 +235,39 @@ static IOReturn hostScsi (uint8_t lun, const uint8_t *cdb, unsigned cdbLength, b
   return hostScsiDir (lun, cdb, cdbLength, dataBytes ? 2U : 0U, dataBytes, timeoutUs, scsiStatus);
 }
 
+struct UfsReadCapacity {
+  uint32_t lastLba;
+  uint32_t blockBytes;
+  uint32_t scsi;
+  uint32_t ocs;
+};
+
+// SCSI READ CAPACITY(10). This reports the device's last addressable LBA and
+// logical block size without modifying storage.
+static IOReturn hostReadCapacity (uint8_t lun, UfsReadCapacity *capacity)
+{
+  if (!capacity || !gHost.ready) return kIOReturnBadArgument;
+  capacity->lastLba = 0;
+  capacity->blockBytes = 0;
+  capacity->scsi = 0xffff;
+  capacity->ocs = 0xff;
+  native_ufs_lock_wait = ufsThreadId ();
+  IOLockLock (gHost.lock);
+  native_ufs_lock_owner = native_ufs_lock_wait;
+  uint8_t cdb[10] = { 0x25 };
+  uint32_t scsi = 0;
+  IOReturn status = hostScsi (lun, cdb, 10, true, 8, 1000000, &scsi);
+  capacity->scsi = scsi;
+  capacity->ocs = gRootDiagnostic.ocs;
+  if (status == kIOReturnSuccess) {
+    capacity->lastLba = loadBe32 (gHost.virt + kDataOffset);
+    capacity->blockBytes = loadBe32 (gHost.virt + kDataOffset + 4);
+  }
+  native_ufs_lock_owner = 0;
+  IOLockUnlock (gHost.lock);
+  return status;
+}
+
 // Query read request (opcode 0x03 READ ATTRIBUTE / 0x05 READ FLAG). Returns the value field.
 static IOReturn hostQueryRead (uint8_t opcode, uint8_t idn, uint32_t *value)
 {
@@ -243,7 +303,9 @@ static IOReturn hostRead4k (uint8_t lun, uint64_t lba, uint32_t blocks, void *ds
   if (!gHost.ready || !dst || !blocks || blocks > kDataMax / 4096 || lba > 0xffffffffULL - (blocks - 1)) {
     return kIOReturnBadArgument;
   }
+  native_ufs_lock_wait = ufsThreadId ();
   IOLockLock (gHost.lock);
+  native_ufs_lock_owner = native_ufs_lock_wait;
   gRootDiagnostic.lba = lba;
   uint8_t cdb[10] = { 0x28, 0, uint8_t (lba >> 24), uint8_t (lba >> 16), uint8_t (lba >> 8), uint8_t (lba),
                       0, uint8_t (blocks >> 8), uint8_t (blocks), 0 };
@@ -252,20 +314,23 @@ static IOReturn hostRead4k (uint8_t lun, uint64_t lba, uint32_t blocks, void *ds
   if (status == kIOReturnSuccess) {
     memcpy (dst, gHost.virt + kDataOffset, blocks * 4096U);
   }
+  native_ufs_lock_owner = 0;
   IOLockUnlock (gHost.lock);
   return status;
 }
 
-// ---- Persistent store and log windows ------------------------------------------------------------------------------
-// The only place this driver writes. At most two windows of 4096-byte LBAs on LUN 0 (the Data store and the diagnostic log),
-// each opened once by its integration after it has proved that the window lies inside the userdata partition and clear of the
-// root image; every write is checked against them again here, so nothing outside them can be written even if a caller is wrong.
+// ---- Persistent store, log and whole-userdata windows ---------------------------------------------------------------
+// The only places this driver writes. The store and log windows are mutually exclusive with the whole-userdata root
+// route. Every write is checked again here, so a caller cannot escape the window it selected even if its own range logic
+// is wrong.
 static bool gStoreOpen = false, gLogOpen = false;
+static bool gRootOpen = false, gRootWritable = false;
 static uint64_t gStoreFirst = 0, gStoreBlocks = 0, gLogFirst = 0, gLogBlocks = 0;
+static uint64_t gRootFirst = 0, gRootBlocks = 0;
 
 static bool hostLogOpen (uint64_t first, uint64_t blocks)
 {
-  if (gLogOpen || !blocks || first > 0xffffffffULL || blocks > 0xffffffffULL - first) return false;
+  if (gLogOpen || gRootOpen || !blocks || first > 0xffffffffULL || blocks > 0xffffffffULL - first) return false;
   if (gStoreOpen && first < gStoreFirst + gStoreBlocks && gStoreFirst < first + blocks) return false;
   gLogFirst = first;
   gLogBlocks = blocks;
@@ -275,13 +340,17 @@ static bool hostLogOpen (uint64_t first, uint64_t blocks)
 
 static bool hostInWindow (uint64_t lba, uint32_t blocks)
 {
+  if (gRootOpen) {
+    return lba >= gRootFirst && lba - gRootFirst < gRootBlocks &&
+           blocks <= gRootBlocks - (lba - gRootFirst);
+  }
   if (gStoreOpen && lba >= gStoreFirst && lba - gStoreFirst < gStoreBlocks && blocks <= gStoreBlocks - (lba - gStoreFirst)) return true;
   return gLogOpen && lba >= gLogFirst && lba - gLogFirst < gLogBlocks && blocks <= gLogBlocks - (lba - gLogFirst);
 }
 
 static bool hostStoreOpen (uint64_t first, uint64_t blocks)
 {
-  if (gStoreOpen || !blocks || first > 0xffffffffULL || blocks > 0xffffffffULL - first) return false;
+  if (gStoreOpen || gRootOpen || !blocks || first > 0xffffffffULL || blocks > 0xffffffffULL - first) return false;
   if (gLogOpen && first < gLogFirst + gLogBlocks && gLogFirst < first + blocks) return false;
   gStoreFirst = first;
   gStoreBlocks = blocks;
@@ -289,54 +358,140 @@ static bool hostStoreOpen (uint64_t first, uint64_t blocks)
   return true;
 }
 
-// Set once by the panic path (native_ufs_log_panic): the CPUs that still run may hold the host lock forever, so it is tried for 200 ms
-// and the command is then issued without it. Commands only poll (TransferPoll.h), so they also run with interrupts masked.
-static bool gHostPanic = false;
-
-static bool hostLock (void)
-{
-  if (!gHostPanic) {
-    IOLockLock (gHost.lock);
-    return true;
-  }
-  for (unsigned tries = 0; tries < 200000; tries++) {
-    if (IOLockTryLock (gHost.lock)) return true;
-    IODelay (1);
-  }
-  return false;
-}
-
-static void hostUnlock (bool held)
-{
-  if (held) IOLockUnlock (gHost.lock);
-}
-
 // WRITE(10) of `blocks` 4096-byte blocks from src to lba on LUN 0; the range must lie inside one open window.
-static IOReturn hostWrite4k (uint8_t lun, uint64_t lba, uint32_t blocks, const void *src, bool fua = false)
+// The write itself, with gHost.lock already held.
+static IOReturn hostWrite4kLocked (uint8_t lun, uint64_t lba, uint32_t blocks, const void *src, bool fua)
 {
-  if (!gHost.ready || !src || !blocks || blocks > kDataMax / 4096 || lun != 0 || !hostInWindow (lba, blocks)) {
-    return kIOReturnBadArgument;
-  }
-  const bool held = hostLock ();
   gRootDiagnostic.lba = lba;
   memcpy (gHost.virt + kDataOffset, src, blocks * 4096U);
   uint8_t cdb[10] = { 0x2a, uint8_t (fua ? 0x08 : 0), uint8_t (lba >> 24), uint8_t (lba >> 16), uint8_t (lba >> 8), uint8_t (lba),
                       0, uint8_t (blocks >> 8), uint8_t (blocks), 0 };
   uint32_t scsi = 0;
-  IOReturn status = hostScsiDir (0, cdb, 10, 1, blocks * 4096U, 2000000, &scsi);
-  hostUnlock (held);
+  return hostScsiDir (lun, cdb, 10, 1, blocks * 4096U, 2000000, &scsi);
+}
+
+static bool hostWrite4kArgs (uint8_t lun, uint64_t lba, uint32_t blocks, const void *src)
+{
+  return gHost.ready && src && blocks && blocks <= kDataMax / 4096 && lun == 0 && hostInWindow (lba, blocks);
+}
+
+static IOReturn hostWrite4k (uint8_t lun, uint64_t lba, uint32_t blocks, const void *src, bool fua = false)
+{
+  if (!hostWrite4kArgs (lun, lba, blocks, src)) {
+    return kIOReturnBadArgument;
+  }
+  native_ufs_lock_wait = ufsThreadId ();
+  IOLockLock (gHost.lock);
+  native_ufs_lock_owner = native_ufs_lock_wait;
+  IOReturn status = hostWrite4kLocked (lun, lba, blocks, src, fua);
+  native_ufs_lock_owner = 0;
+  IOLockUnlock (gHost.lock);
+  return status;
+}
+
+// The diagnostic log's write. It must never wait for gHost.lock: every storage operation in this
+// component takes that lock and the completion wait below busy-spins for up to its timeout while
+// holding it, so a logger that queues behind one can outlive the boot it is recording -- which is
+// what fix156 showed, three slots written and then nothing for the rest of the run. A skipped
+// round costs nothing; the writer comes back 2 s later.
+//
+// *busy is set (and kIOReturnBusy returned) when the lock is held. Every other result is the
+// ordinary write result.
+static IOReturn hostWrite4kTry (uint8_t lun, uint64_t lba, uint32_t blocks, const void *src, bool *busy)
+{
+  *busy = false;
+  if (!hostWrite4kArgs (lun, lba, blocks, src)) {
+    return kIOReturnBadArgument;
+  }
+  native_ufs_lock_wait = ufsThreadId ();
+  if (!IOLockTryLock (gHost.lock)) {
+    *busy = true;
+    return kIOReturnBusy;
+  }
+  native_ufs_lock_owner = native_ufs_lock_wait;
+  IOReturn status = hostWrite4kLocked (lun, lba, blocks, src, false);
+  native_ufs_lock_owner = 0;
+  IOLockUnlock (gHost.lock);
   return status;
 }
 
 // SYNCHRONIZE CACHE(10) for the whole LUN: everything written so far is on the medium when this returns.
 static IOReturn hostSyncCache (void)
 {
-  if (!gHost.ready || (!gStoreOpen && !gLogOpen)) return kIOReturnNotReady;
-  const bool held = hostLock ();
+  if (!gHost.ready || (!gStoreOpen && !gLogOpen && !gRootOpen)) return kIOReturnNotReady;
+  native_ufs_lock_wait = ufsThreadId ();
+  IOLockLock (gHost.lock);
+  native_ufs_lock_owner = native_ufs_lock_wait;
   uint8_t cdb[10] = { 0x35 };
   uint32_t scsi = 0;
   IOReturn status = hostScsiDir (0, cdb, 10, 0, 0, 10000000, &scsi);
-  hostUnlock (held);
+  native_ufs_lock_owner = 0;
+  IOLockUnlock (gHost.lock);
   return status;
+}
+
+// The same flush for the diagnostic log, which skips the round instead of waiting for the host lock.
+static IOReturn hostSyncCacheTry (bool *busy)
+{
+  *busy = false;
+  if (!gHost.ready || (!gStoreOpen && !gLogOpen && !gRootOpen)) return kIOReturnNotReady;
+  native_ufs_lock_wait = ufsThreadId ();
+  if (!IOLockTryLock (gHost.lock)) { *busy = true; return kIOReturnBusy; }
+  native_ufs_lock_owner = native_ufs_lock_wait;
+  uint8_t cdb[10] = { 0x35 };
+  uint32_t scsi = 0;
+  IOReturn status = hostScsiDir (0, cdb, 10, 0, 0, 10000000, &scsi);
+  native_ufs_lock_owner = 0;
+  IOLockUnlock (gHost.lock);
+  return status;
+}
+
+// Open the one whole-partition root route. It cannot overlap the SHNGROOT
+// store/log windows, and read-only selection is represented explicitly.
+[[maybe_unused]] static bool hostRootOpen (uint64_t first, uint64_t blocks, bool writable)
+{
+  if (gRootOpen || gStoreOpen || gLogOpen || !blocks ||
+      first > 0xffffffffULL || blocks > 0xffffffffULL - first) {
+    return false;
+  }
+  gRootFirst = first;
+  gRootBlocks = blocks;
+  gRootWritable = writable;
+  gRootOpen = true;
+  return true;
+}
+
+[[maybe_unused]] static void hostRootClose (void)
+{
+  gRootOpen = false;
+  gRootWritable = false;
+  gRootFirst = 0;
+  gRootBlocks = 0;
+}
+
+static bool hostInRoot (uint64_t lba, uint32_t blocks)
+{
+  return gRootOpen && blocks && lba >= gRootFirst &&
+         lba - gRootFirst < gRootBlocks &&
+         blocks <= gRootBlocks - (lba - gRootFirst);
+}
+
+[[maybe_unused]] static IOReturn hostRootRead4k (uint8_t lun, uint64_t lba, uint32_t blocks, void *dst)
+{
+  if (lun != 0 || !hostInRoot (lba, blocks)) return kIOReturnBadArgument;
+  return hostRead4k (lun, lba, blocks, dst);
+}
+
+[[maybe_unused]] static IOReturn hostRootWrite4k (uint8_t lun, uint64_t lba, uint32_t blocks, const void *src, bool fua)
+{
+  if (lun != 0 || !hostInRoot (lba, blocks)) return kIOReturnBadArgument;
+  if (!gRootWritable) return kIOReturnNotWritable;
+  return hostWrite4k (lun, lba, blocks, src, fua);
+}
+
+[[maybe_unused]] static IOReturn hostRootSync (void)
+{
+  if (!gRootOpen || !gRootWritable) return kIOReturnNotWritable;
+  return hostSyncCache ();
 }
 
