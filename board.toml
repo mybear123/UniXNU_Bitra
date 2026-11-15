@@ -136,6 +136,19 @@ pagesize = 4096
 kernel_compression = "gzip"
 
 [payload]
+# Source of the static trust cache the payload carries. DarwinBoot validates the bundle,
+# copies it into the kernel window, fills /chosen/memory-map/TrustCache, and AMFI validates
+# code against it (docs/concepts/security.md:9-22). Without it AMFI rejects launchd with
+# "unsuitable CT policy 0 for this platform/device" and the kernel panics with
+# "unexpected SIGKILL of launchd".
+#
+# Built by the official scripts/bundle-ipsw-trust.py from this board's own IPSW members:
+# Firmware/096-04088-077.dmg.trustcache (2759 modules, the OS volume we boot) first,
+# Firmware/096-04666-078.dmg.trustcache (61, the SystemOS cryptex) second.
+# SHA-256 is the accepted-bundle pin payload.py enforces.
+trust_cache = "device:bitra-trust.bundle"
+trust_cache_sha256 = ["d29198a360894248df37b1aab9c470596903048c7333c732e7d7a7f251dbbd5c"]
+
 volume = "BITRAESP"
 # The board's boot partition measures 0x6000000 (96 MiB) on the device
 # (`fastboot getvar partition-size:boot`). The payload volume sits inside the boot image
@@ -169,7 +182,15 @@ timeout = 3
 # NativeUfs defaults to sheng's SM8550 value 0x60. With 0x60 the SMR/S2CR write did not read
 # back and the driver panicked at "SMMU stream mapping readback idx=06 bank=73 cba2r=1".
 # UniXNU documents the same value for the other SM8250 boards (docs/devices/alioth.md:225).
-kernel_args = ["-v", "serial=3", "debug=0x14e", "-enable_kprintf_spam", "amfi_get_out_of_my_way=1", "native-ufs-root=1", "native-ufs-stream=0xe0"]
+kernel_args = ["-v", "serial=3", "debug=0x14e", "-enable_kprintf_spam", "amfi_get_out_of_my_way=1", # native-ufs-diagnostics=1 makes rootDiagnosticFailure print the full stage table and
+# panic with it, instead of only the one-line "root preparation failed phase=N window=M".
+"native-ufs-root=1", "native-ufs-stream=0xe0", "native-ufs-diagnostics=1",
+# rd=md0-ramblock makes bsd_rooted_ramdisk() true, which is the only way past
+# "rootvp not authenticated" on a non-macOS boot: bsd_init requires a sealed root unless
+# the rd argument starts with RAMDEV ("md0"). UniXNU records this exact panic and the fix
+# for fuxi (docs/devices/fuxi-chipppppppps.md:276). IOFindBSDRoot still chooses the volume
+# by root_match_volume_uuid; the md path only needs the three-character prefix.
+  "rd=md0-ramblock"]
 # The green handoff bar means DarwinBoot finished; nothing after it is visible yet because
 # no console exists that early. The entry probe paints a blue band when the kernel entry code
 # runs with the MMU off and a magenta one just before the MMU is enabled, so a screen that
@@ -213,6 +234,16 @@ kernel_args = ["-v", "serial=3", "debug=0x14e", "-enable_kprintf_spam", "amfi_ge
 [payload.adt]
 # The Qualcomm SoC ID of SM8250 (356), from qcom,msm-id = <0x164 0x20001> in the board's DTB.
 chip_id = "164"
+
+# The APFS volume UUID of the OS volume this boot must mount. XNU writes it into
+# /chosen/root-matching as an IOKit dictionary and mounts the IOMedia whose UUID matches, so a
+# wrong value boots the firmware and then finds no root.
+#
+# Read from this board's own IPSW member 096-04088-077.dmg with
+# scripts/extract-root-volume-uuid.py after decompressing it with UniXNU's udif reader; the
+# same bytes are what `unixnu build userdata` writes into userdata-root.img, so the value is
+# re-checked against that image before flashing (see docs/STORAGE_ABI.md).
+root_match_volume_uuid = "97A3EB1A-5218-4936-BC85-9574EC2C8CC9"
 
 # Properties iBoot normally publishes and AppleImage4 reads. Without them the prelinked
 # AppleImage4 panics during mac_policy_initmach with "failed to get mix-n-match policy";
