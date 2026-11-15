@@ -2,6 +2,17 @@
 
 Read this first after a context compaction. Everything here is measured, not assumed.
 
+## 压缩后必读顺序
+
+1. **`docs/PRINCIPLES.md`** — 用户定的原则、方法论、流程。**这是最高优先级。**
+2. **`docs/ALIOTH-PIVOT.md`** — 转向 alioth UFS 的完整记录、当前状态、已查清的事实。
+3. 本文件 — 路径、构建规则、早期已验证的部分。
+
+## 当前分支
+
+实验在 `ufs-alioth` 分支上（`dc2cdbf`）。`main` 停在 `80c1fb9`（UFS 用上游 ShengUfs，
+能启动到 launchd 后 exit）。
+
 ## Goal
 
 Boot iOS 16.5 on realme GT Neo2 (bitra, SM8250-AC / Snapdragon 870) with UniXNU, then reach
