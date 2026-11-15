@@ -12,7 +12,7 @@ kit = "bitra"
 # Bring-up set only: device tree platform expert, GICv3 + architectural timer, software AES,
 # the prelink tool and the Darwin loader. Storage, GPU, Wi-Fi, audio and power are added when
 # their drivers have inputs from this board (docs/RECON.md §7).
-include = ["ArmDTPlatform", "ArmCpu", "SoftwareAES", "XnuPrelink", "DarwinBoot", "RamBlock", "AppleKeyStoreState", "GopFramebuffer"]
+include = ["ArmDTPlatform", "ArmCpu", "SoftwareAES", "XnuPrelink", "DarwinBoot", "RamBlock", "AppleKeyStoreState", "GopFramebuffer", "VirtioMmioBlock", "ShengUfs"]
 
 [ipsw]
 # The archive this port is built against. Verified locally on 2026-11-13:
@@ -67,11 +67,16 @@ archives = [
   "build-libpthread-kernel.py",
   "component:RamBlock",
   "component:AppleKeyStoreState",
-  # Storage is NOT selected: ShengUfs declares dependencies = ["VirtioMmioBlock",
-  # "VerifiedRoot"], and the official VerifiedRoot probe needs real signed-volume
-  # inputs (build/verified-root-*/verification.json plus the target-volume DMG) that
-  # do not exist for this board yet. See docs/STORAGE_ABI.md for the measured
-  # IOBlockStorageDevice bindings that are ready for the day those inputs exist.
+  # Storage. Order matters: the IOBlockStorageDevice bindings must exist before the
+  # driver archive is linked, and build-verified-root.py must produce
+  # build/verified-root/libVerifiedRoot.a before the link force-loads it
+  # (CONFIG_XNU_VERIFIED_ROOT_ARCHIVE). The embedded policy was signed by the official
+  # kits/VerifiedRoot/tools/manifest.py over this board's own OS volume and re-verified
+  # block by block with kits/VerifiedRoot/tools/verify_image.py.
+  "build-storage-bindings.py",
+  "build-verified-root.py",
+  "component:VirtioMmioBlock",
+  "component:ShengUfs",
 ]
 
 [device_tree]
@@ -158,7 +163,13 @@ timeout = 3
 # control. UniXNU documents this argument as the way to boot past AMFI enforcement while
 # diagnosing. It changes the security policy, so it stays only until the real policy input is
 # supplied.
-kernel_args = ["-v", "serial=3", "debug=0x14e", "-enable_kprintf_spam", "amfi_get_out_of_my_way=1"]
+# native-ufs-root=1 is the ShengUfs runtime switch: it takes the controller and SMMU
+# ownership and publishes the root window the preboot path waits for.
+# native-ufs-stream=0xe0: SM8250 routes the UFS host through apps-SMMU stream 0xe0, while
+# NativeUfs defaults to sheng's SM8550 value 0x60. With 0x60 the SMR/S2CR write did not read
+# back and the driver panicked at "SMMU stream mapping readback idx=06 bank=73 cba2r=1".
+# UniXNU documents the same value for the other SM8250 boards (docs/devices/alioth.md:225).
+kernel_args = ["-v", "serial=3", "debug=0x14e", "-enable_kprintf_spam", "amfi_get_out_of_my_way=1", "native-ufs-root=1", "native-ufs-stream=0xe0"]
 # The green handoff bar means DarwinBoot finished; nothing after it is visible yet because
 # no console exists that early. The entry probe paints a blue band when the kernel entry code
 # runs with the MMU off and a magenta one just before the MMU is enabled, so a screen that
@@ -250,54 +261,6 @@ bytes = { BNCH = "00000000000000000000000000000000000000000000000000000000000000
 # "AMFI: No PMGR?" @ConfigurationSettings.cpp:152, because bitra publishes no ApplePMGRNub
 # (ApplePMGR's only personality matches "pmgr1,bring-up", which this board's ADT lacks).
 # With it AMFI stores the VM answer and skips the PMGR query.
-#
-# Measured on bitra 2026-11-15: with this property the boot passes the AMFI panic and stops at
-# "Failed to mount root device" @IOKitBSDInit.cpp, which is the expected no-root stop. Full
-# mechanism, evidence trail and consequences: docs/AMFI_PMGR.md.
-#
-# UniXNU docs that prescribe this exact input for a board with no PMGR driver:
-# - docs/devices/d1x.md:492 "The ADT declares vmm-present=1 so AMFI does not wait for a PMGR
-#   that this board does not have."
-# - docs/devices/evb10.md:52, docs/devices/orangepi5.md:41, docs/devices/opi5plus.md:623.
-#
-# WARNING, this is not a free switch. MobileGestalt then answers IsVirtualDevice for the whole
-# system, which costs (all from UniXNU docs/devices):
-# - brightness: CoreBrightness selects VMBLControl and drops every brightness request; the
-#   documented fix patches only backboardd's initBLControl: to 1 (aston.md:309, sheng-*.md).
-#   Recorded for iPadOS 27/macOS 27.3; unverified on our iOS 16.5.
-# - framebuffer: QuartzCore presents half-float, so ca-fb-8bit=1 is needed to get 8-bit BGRA.
-# - Wi-Fi: the capability is then read from /chosen/mac-address-wifi0 instead of the wireless
-#   stack, and MobileGestalt caches the answer on the Data volume at first boot (evb10.md:463).
-# - watchdogd: the opposite way round, declaring the VM is what stops it trapping three times
-#   and panicking on the third exit (evb10.md:52).
-#
-# The complete fix that restores entitlements is a real ApplePMGRNub from a
-# ShengPlatformPower-equivalent provider plus sheng-pmgr=2, then remove this key. Deferred in
-# docs/AMFI_PMGR.md ("Deferred: the real PMGR bridge").
-#
-# Measured on bitra 2026-11-15: with this property the boot passes the AMFI panic and stops at
-# "Failed to mount root device" @IOKitBSDInit.cpp, which is the expected no-root stop. Full
-# mechanism, evidence trail and consequences: docs/AMFI_PMGR.md.
-#
-# UniXNU docs that prescribe this exact input for a board with no PMGR driver:
-# - docs/devices/d1x.md:492 "The ADT declares vmm-present=1 so AMFI does not wait for a PMGR
-#   that this board does not have."
-# - docs/devices/evb10.md:52, docs/devices/orangepi5.md:41, docs/devices/opi5plus.md:623.
-#
-# WARNING, this is not a free switch. MobileGestalt then answers IsVirtualDevice for the whole
-# system, which costs (all from UniXNU docs/devices):
-# - brightness: CoreBrightness selects VMBLControl and drops every brightness request; the
-#   documented fix patches only backboardd's initBLControl: to 1 (aston.md:309, sheng-*.md).
-#   Recorded for iPadOS 27/macOS 27.3; unverified on our iOS 16.5.
-# - framebuffer: QuartzCore presents half-float, so ca-fb-8bit=1 is needed to get 8-bit BGRA.
-# - Wi-Fi: the capability is then read from /chosen/mac-address-wifi0 instead of the wireless
-#   stack, and MobileGestalt caches the answer on the Data volume at first boot (evb10.md:463).
-# - watchdogd: the opposite way round, declaring the VM is what stops it trapping three times
-#   and panicking on the third exit (evb10.md:52).
-#
-# The complete fix that restores entitlements is a real ApplePMGRNub from a
-# ShengPlatformPower-equivalent provider plus sheng-pmgr=2, then remove this key. Deferred in
-# docs/AMFI_PMGR.md ("Deferred: the real PMGR bridge").
 #
 # Measured on bitra 2026-11-15: with this property the boot passes the AMFI panic and stops at
 # "Failed to mount root device" @IOKitBSDInit.cpp, which is the expected no-root stop. Full

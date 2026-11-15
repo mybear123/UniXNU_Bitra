@@ -22,7 +22,16 @@ CONFIG_XNU_CRYPTO_BOOTSTRAP="prelinked"
 # kernelcache) and ShengUfs for the _native_ufs_store_* hooks; enabling it alone fails to
 # link. Re-enable together with ShengUfs, the way alioth does.
 # CONFIG_XNU_NATIVE_RAM_BLOCK is not set
-# CONFIG_XNU_NATIVE_UFS is not set
+# Storage: ShengUfs subclasses IOBlockStorageDevice, so the bindings measured from this
+# kernelcache (scripts/prelink-storage-bindings.json) replace the parent symbols, and
+# build-verified-root.py carries this board's own signed OS-volume policy.
+CONFIG_XNU_NATIVE_UFS=y
+# Both archives are force-loaded because build-xnu-4k-baseline.sh has no slot for a
+# storage-bindings archive and nothing outside the driver references the policy table.
+# XNU_VERIFIED_ROOT_PROBE stays off: it compiles a call to the owner-root *diagnostic*
+# (offline-owner-root-check), which is a different instrument from the crypto+policy the
+# driver needs, and it would demand the pinned iPadOS probe archive.
+CONFIG_XNU_EXTRA_LD_ARCHIVES="-Wl,-force_load,{tree}/build/io-storage-family/libStorageBindings.a -Wl,-force_load,{tree}/build/verified-root/libVerifiedRoot.a"
 # CONFIG_XNU_NATIVE_ADRENO is not set
 # Without this the BCM2837 default PLATFORM_PANIC_LOG_PADDR (0x3c0fc000, a Raspberry Pi
 # address) is mapped and written unconditionally in check_for_panic_log(), which is the first

@@ -8,3 +8,7 @@ __pycache__/
 /os-profiles/*/local.toml
 *.orig
 *.rej
+
+# Device-local firmware inputs and derived images (multi-GB); recreated by the steps that
+# need them. scripts/extract-root-volume-uuid.py and the OS-volume work read from here.
+/.cache/
