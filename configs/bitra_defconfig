@@ -60,7 +60,20 @@ CONFIG_XNU_DT_PANIC_REGION=y
 # The switch set follows the mondrian iOS 16 record.
 CONFIG_XNU_OWNER_CACHE_MOUNT=y
 CONFIG_XNU_OWNER_CACHE_STARTUP=y
-CONFIG_XNU_OWNER_UNION_SYSTEMOS=y
+# Union over / is wrong for iOS 16. The cryptex image carries
+# /private/preboot/Cryptexes/OS/System/Library/Caches/com.apple.dyld inside it, and XNU's
+# non-macOS search order is (bsd/vm/vm_unix.c:418-423):
+#   /System/Library/Caches/com.apple.dyld/            -- the OS volume, which has no cache
+#   /private/preboot/Cryptexes/OS/System/Library/Caches/com.apple.dyld
+#   /System/Cryptexes/OS/System/Library/Caches/com.apple.dyld
+# A union over / makes the cryptex's own root the new /, so the cache ends up at
+# /System/Library/Caches/com.apple.dyld, which is the first path -- and that one resolves on the
+# OS volume before the union is consulted in the way dyld expects. The measured boot mounted
+# disk1s1 (SystemCryptex) and dyld still found nothing.
+#
+# Without the union the patch mounts the cryptex at /private/preboot and exports
+# DYLD_SHARED_CACHE_DIR=/private/preboot/System/Library/Caches/com.apple.dyld to launchd.
+# CONFIG_XNU_OWNER_UNION_SYSTEMOS=y
 # The SystemOS window's own signed volume UUID, from this board's policy header.
 CONFIG_XNU_OWNER_CACHE_VOLUME_UUID="556915A0-5005-4DE5-B3E4-6B489DBB4C1A"
 CONFIG_XNU_OWNER_DATA_UFS=n
