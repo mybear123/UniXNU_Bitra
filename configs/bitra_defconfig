@@ -31,7 +31,10 @@ CONFIG_XNU_NATIVE_UFS=y
 # XNU_VERIFIED_ROOT_PROBE stays off: it compiles a call to the owner-root *diagnostic*
 # (offline-owner-root-check), which is a different instrument from the crypto+policy the
 # driver needs, and it would demand the pinned iPadOS probe archive.
-CONFIG_XNU_EXTRA_LD_ARCHIVES="-Wl,-force_load,{tree}/build/io-storage-family/libStorageBindings.a -Wl,-force_load,{tree}/build/verified-root/libVerifiedRoot.a"
+# The verified block transport's bundle build (build/virtio-mmio-block-verified-bundle) carries
+# the two owner hooks kern_exec.c calls. It is the multi-policy branch, so it consumes the
+# header-only policies of build/verified-root/libVerifiedRoot.a rather than an inlined table.
+CONFIG_XNU_EXTRA_LD_ARCHIVES="-Wl,-force_load,{tree}/build/io-storage-family/libStorageBindings.a -Wl,-force_load,{tree}/build/verified-root/libVerifiedRoot.a -Wl,-force_load,{tree}/build/virtio-mmio-block-verified-bundle/libVirtioMmioBlock.a"
 # CONFIG_XNU_NATIVE_ADRENO is not set
 # Without this the BCM2837 default PLATFORM_PANIC_LOG_PADDR (0x3c0fc000, a Raspberry Pi
 # address) is mapped and written unconditionally in check_for_panic_log(), which is the first
@@ -40,3 +43,23 @@ CONFIG_XNU_EXTRA_LD_ARCHIVES="-Wl,-force_load,{tree}/build/io-storage-family/lib
 # "pram" from the device tree instead and returns early when the node is absent, so no
 # unmapped address is touched.
 CONFIG_XNU_DT_PANIC_REGION=y
+
+# SystemOS cryptex mount. XNU looks for the dyld shared cache under
+# /System/Library/Caches/com.apple.dyld and then under /System/Cryptexes/OS
+# (bsd/vm/vm_unix.c:418-423). This board's OS volume carries no dyld cache; the SystemOS
+# cryptex does, so it must be mounted there or launchd's dyld finds nothing and
+# shared_region_check_np returns ENOMEM. That is the measured stop:
+#   shared_region: ... [(launchd)] check_np(0x16f8cbbb0) vm_shared_region_start_address() failed
+# The switch set follows the mondrian iOS 16 record.
+CONFIG_XNU_OWNER_CACHE_MOUNT=y
+CONFIG_XNU_OWNER_CACHE_STARTUP=y
+CONFIG_XNU_OWNER_UNION_SYSTEMOS=y
+# The SystemOS window's own signed volume UUID, from this board's policy header.
+CONFIG_XNU_OWNER_CACHE_VOLUME_UUID="556915A0-5005-4DE5-B3E4-6B489DBB4C1A"
+CONFIG_XNU_OWNER_DATA_UFS=n
+# build-xnu-4k-baseline.sh:398 gates the mount on real owner root enforcement, and :302-308
+# chains that to OWNER_ROOT_AUDIT plus either SOURCE_STORAGE or NATIVE_VIRTIO_BLOCK. The
+# windows are already signed by the official make-root-policies.py tooling.
+CONFIG_XNU_OWNER_ROOT_AUDIT=y
+CONFIG_XNU_OWNER_ROOT_TRUST=y
+CONFIG_XNU_SOURCE_STORAGE=y
