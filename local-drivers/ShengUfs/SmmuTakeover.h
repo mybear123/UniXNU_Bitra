@@ -124,19 +124,25 @@ static const char *configureUfsSmmu(const UfsSmmuPlan &p, uint16_t stream, Read 
 {
   if (p.error) return p.error;
   unsigned cb = (p.pages + p.bank) * 4096;
-  if (!p.reuse) write(cb, 0);
+  // `reuse` means the stream-match slot already routes our SID, not that the context bank is
+  // prepared: the bank is one this planner chose, and nothing has initialised it. Clear it
+  // unconditionally, otherwise the readback below asserts against whatever the bank held
+  // before (measured: cba2r=0 with a stale SCTLR, "SMMU bypass disable readback idx=3 bank=73").
+  write(cb, 0);
   if (read(cb) != 0) return "SMMU bypass disable readback";
   // Set VA64 before exposing a newly allocated stream. Repair an exclusive
   // existing 32-bit bypass too; do not silently reuse the faulty state.
   if (read(0x1800 + 4 * p.bank) != 1) write(0x1800 + 4 * p.bank, 1);
-  if (!p.reuse) write(0x1000 + 4 * p.bank, 0x10000);
+  write(0x1000 + 4 * p.bank, 0x10000);
   if (read(0x1800 + 4 * p.bank) != 1 || read(0x1000 + 4 * p.bank) != 0x10000 || read(cb) != 0)
     return "SMMU VA64 bypass readback";
-  if (!p.reuse) {
-    write(0xc00 + 4 * p.slot, p.bank);
-    if (read(0xc00 + 4 * p.slot) != p.bank) return "SMMU stream context readback";
-    write(0x800 + 4 * p.slot, 0x80000000U | stream);
-  }
+  // The S2CR must name the bank this planner prepared, reused slot or not: on a reused slot
+  // the existing S2CR reads as FAULT and does not identify the firmware's bank
+  // (docs/devices/alioth.md:240). The SMR already routes our SID, so it is written only when
+  // the slot is fresh.
+  write(0xc00 + 4 * p.slot, p.bank);
+  if (read(0xc00 + 4 * p.slot) != p.bank) return "SMMU stream context readback";
+  if (!p.reuse) write(0x800 + 4 * p.slot, 0x80000000U | stream);
   if (read(0x800 + 4 * p.slot) != (0x80000000U | stream) ||
       read(0xc00 + 4 * p.slot) != p.bank)
     return "SMMU stream mapping readback";

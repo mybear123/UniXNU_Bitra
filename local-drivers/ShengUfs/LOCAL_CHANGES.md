@@ -83,3 +83,21 @@ The planner now:
   CBNDX;
 * treats only a TRANSLATE entry as holding a bank (a FAULT entry carries no ownership);
 * refuses when the chosen bank's sctlr has M set, or when a second masked SMR also matches.
+
+### Fifth panic: `reuse` skipped the bank's own initialisation
+
+```
+NATIVE_UFS smmu: SMMU bypass disable readback idx=3 bank=73 cba2r=0
+```
+
+`reuse` was overloaded. It means the stream-match slot already routes our SID; it was being
+read as "the context bank is prepared too", so `configureUfsSmmu` skipped `write(cb, 0)` and
+`write(CBAR, 0x10000)` and then asserted `read(cb) == 0` against an uninitialised bank.
+
+Separated now:
+
+* the bank is cleared, marked VA64 and given CBAR unconditionally, because the planner chose it
+  and nothing else has touched it;
+* the S2CR is written unconditionally with our bank, since a reused slot's S2CR reads as FAULT
+  and does not name the firmware's bank;
+* the SMR is written only on a fresh slot, because a reused one already routes our SID.
