@@ -67,6 +67,11 @@ archives = [
   "build-libpthread-kernel.py",
   "component:RamBlock",
   "component:AppleKeyStoreState",
+  # Storage is NOT selected: ShengUfs declares dependencies = ["VirtioMmioBlock",
+  # "VerifiedRoot"], and the official VerifiedRoot probe needs real signed-volume
+  # inputs (build/verified-root-*/verification.json plus the target-volume DMG) that
+  # do not exist for this board yet. See docs/STORAGE_ABI.md for the measured
+  # IOBlockStorageDevice bindings that are ready for the day those inputs exist.
 ]
 
 [device_tree]
