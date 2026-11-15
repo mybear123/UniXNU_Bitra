@@ -26,6 +26,13 @@ CONFIG_XNU_CRYPTO_BOOTSTRAP="prelinked"
 # kernelcache (scripts/prelink-storage-bindings.json) replace the parent symbols, and
 # build-verified-root.py carries this board's own signed OS-volume policy.
 CONFIG_XNU_NATIVE_UFS=y
+
+# iPadOS signs code in 16 KiB pages; this is a 4 KiB kernel. docs/concepts/security.md
+# "Code signing at 4 KiB" and docs/porting/device-repository.md:388 both carry this switch.
+# Without it, registering the dyld shared cache's signature (fcntl, syscall 92) returns 85
+# (EBADEXEC) and dyld never maps the cache: the boot stops right after launchd's
+# shared_region_check_np probe. Measured on this board by the sirius precedent.
+CONFIG_XNU_NATIVE_CS_HASH_CACHE=y
 # Both archives are force-loaded because build-xnu-4k-baseline.sh has no slot for a
 # storage-bindings archive and nothing outside the driver references the policy table.
 # XNU_VERIFIED_ROOT_PROBE stays off: it compiles a call to the owner-root *diagnostic*
