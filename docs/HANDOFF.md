@@ -134,6 +134,10 @@ device repo, and is lost on a fresh clone.** Re-apply if missing: `chosen_childr
    storage ABI bindings and ShengUfs, exactly as alioth does it.
 4. `early_security_init` is still skipped by the OS profile ("not measured for this
    kernelcache"). That is the real fix for AMFI/Image4, not the bypass.
+5. AMFI's `No PMGR?` panic is worked around with `[adt.defaults.u32] vmm-present = 1`, not by
+   removing prelink roots (the dependency closure pulls AMFI back in). Read
+   `docs/AMFI_PMGR.md` before touching either: it has the mechanism, the evidence trail, the
+   full list of what `vmm-present` costs, and the deferred `ShengPlatformPower` route.
 
 ## Component reality
 
