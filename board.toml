@@ -77,6 +77,22 @@ archives = [
   "build-verified-root.py",
   "component:VirtioMmioBlock",
   "component:ShengUfs",
+  # VirtioMmioBlock must be built in verified mode even though this board has no virtio
+  # device: kern_exec.c's SystemOS mount calls native_verified_block_volume_device() and
+  # native_verified_block_root_authorized(), and both live inside NativeVirtioBlock.cpp's
+  # NATIVE_VERIFIED_BLOCK block (lines 225-449). No recipe passes the flag otherwise.
+  #
+  # --verified-root-bundle selects the multi-policy branch of configureVerification(), which
+  # takes its envelope from verified_root_policies[] instead of inlining verified_root_manifest.
+  # That is what keeps the kernel small: the plain --verified-root build force-loads the whole
+  # signed hash table, 43,975,488 bytes for this board's 5.24 GiB OS volume, and the resulting
+  # 99.6 MB kernel does not fit the 96 MiB boot partition. The bundle branch reads the same
+  # 544-byte header build-verified-root.py already emits.
+  #
+  # The UFS windows are answered through native_ufs_block_authenticates: verifiedVolumeQuery()
+  # walks the IOMedia provider chain and, on the first provider that is not a NativeVirtioBlock,
+  # calls that weak hook (NativeUfs.cpp:1833-1841). ShengUfs supplies it.
+  "build-arm-driver.py VirtioMmioBlock --verified-root --verified-root-bundle",
 ]
 
 [device_tree]
