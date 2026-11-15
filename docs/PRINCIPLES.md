@@ -52,6 +52,23 @@
 - 探针预算要够。48 条不够时，`294 -> 12` 恰在末尾，误判为"停住"；提到 400 才发现后面还有 `mach 10`。
 - **探针本身可能引入回归**。每次加探针后要确认"之前能到的位置还能到"。
 
+## 三·补、修复第三方驱动时的规则
+
+用户强调过「不要随意地就删了」。当官方驱动有 bug 时：
+
+1. **先把副本放进设备仓库**（`local-drivers/<组件>/`），
+   并在 `local-drivers/<组件>/LOCAL_CHANGES.md` 写清：
+   - 上游来源与 commit
+   - **实测的 panic 原文**（照抄屏幕）
+   - 错误代码的原文
+   - 为什么它是错的（引用官方文档或架构事实）
+   - 修法与之前同类修复的对应关系
+2. `local.toml` 加 `drivers = "local-drivers"` 让它优先于 `feeds.toml`。
+3. **一次只改一处**，刷机验证，再改下一处。
+
+已踩过的例子：`NativeUfs-alioth` 的 `SmmuTakeover.h` 把 FAULT 的 S2CR 当成"拥有该 bank"，
+而本板把真实 BYPASS 读回成 FAULT 编码 —— 详见 `docs/ALIOTH-PIVOT.md` 4.3。
+
 ## 四、改补丁的方法论
 
 - 补丁文件在 `patches/xnu/`，`series` 决定顺序。

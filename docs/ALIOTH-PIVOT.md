@@ -196,16 +196,53 @@ fffffff006a052e8 A __ZN7IOMedia9metaClassE
 
 ### 4.2 构建产物
 
-| 项 | 值 |
-| --- | --- |
-| kernel.macho | 55,742,464 B，sha256 `e5d56d08…` |
-| payload | 92 MiB，data seed `5fd2f356…` |
-| boot.img | 98,852,864 B |
-| 暂存镜像 | `/mnt/c/bitra-flash/boot-ufs-alioth-01.img`，sha256 `7a5b0840…` |
+| 构建 | kernel.macho | 镜像 |
+| --- | --- | --- |
+| 01（fork 原样） | 55,742,464 B，`e5d56d08…` | `boot-ufs-alioth-01.img`，`7a5b0840…` |
+| 02（+stream2 +SMMU 修复） | `a8a600db…` | `boot-ufs-alioth-02.img`，`82b5f151…` |
 
-### 4.3 待验证（压缩前最后一个动作）
+payload 92 MiB，data seed `5fd2f356…`，boot.img 98,852,864 B。
 
-**已刷入 `boot-ufs-alioth-01.img` 并重启，尚未看到屏幕结果。**
+### 4.3 第一次刷机结果（boot-ufs-alioth-01.img）——已观察到
+
+```
+NativeUfs: start provider=device probe=0 root=1 whole-root=0 stream=00e0 stream2=0000
+panic: UFS ROOT FAILURE: conflicting UFS stream mapping
+  stage=SMMU planning result=e00002d8
+  smmU smr=800000e0 s2cr=00000000 cbar=00000000    SMMU slot=3 id1=6000004a
+  @NativeUfs.cpp:2015
+```
+
+**两个独立问题**，各自有依据：
+
+1. **`stream2=0000`** —— 没传 `native-ufs-stream2`。alioth 的 `board.toml:474-475` 两个都传：
+   ```
+   "native-ufs-stream=0xe0",
+   "native-ufs-stream2=0x4e0",
+   ```
+   已补。
+
+2. **`conflicting UFS stream mapping`** —— fork 的 `SmmuTakeover.h` 判定有 bug：
+   ```c
+   bool ourBank = ((s2cr >> 16) & 3) == 0 && (s2cr & 255) == p.bank;
+   ```
+   `p.bank` 从高往低选（`banks - 1 - bankFromTop`），而 `s2cr = 0` 的低字节读作 bank 0，
+   所以 `ourBank = false`。槽位 3 的 `smr = 0x800000e0` 正好匹配我们的 stream，于是
+   `!ourBank` 分支报冲突。
+
+   SMMUv2 S2CR 的 17:16 位是 `0 FAULT / 1 TRANSLATE / 2 BYPASS`，而**本板把真实的 BYPASS
+   读回成 FAULT 编码**，且未用槽位留着 stale CBNDX（`docs/devices/alioth.md:239` 记录
+   `0x000203ff` 的 CBNDX 是 0xff）。所以 FAULT 的 bank 字节**不携带归属信息**。
+
+   修复与旧本地副本 `095010c` 同一规则：只有 TRANSLATE（`type == 1`）才算拥有 bank。
+
+**实现方式**：`local-drivers/ShengUfs` 现在放的是 `NativeUfs-alioth@355d174c` 的完整副本
+（290 行 `SmmuTakeover.h`），只改这一处，理由写进 `local-drivers/ShengUfs/LOCAL_CHANGES.md`。
+`local.toml` 的 `drivers = "local-drivers"` 让这份副本优先于 `feeds.toml` 的源。
+
+### 4.4 待验证（压缩前最后一个动作）
+
+**已刷入 `boot-ufs-alioth-02.img`（sha256 `82b5f151…`，kernel `a8a600db…`）并重启，尚未看到屏幕结果。**
 
 下一步就是：看屏幕，记录结果。可能的情况：
 
