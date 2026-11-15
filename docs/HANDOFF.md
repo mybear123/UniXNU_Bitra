@@ -10,8 +10,52 @@ Read this first after a context compaction. Everything here is measured, not ass
 
 ## 当前分支
 
-实验在 `ufs-alioth` 分支上（`dc2cdbf`）。`main` 停在 `80c1fb9`（UFS 用上游 ShengUfs，
-能启动到 launchd 后 exit）。
+实验在 `ufs-alioth` 分支上（`40cea7a`）。`main` 停在 `80c1fb9`（UFS 用上游 ShengUfs，
+能启动到 launchd 后 exit）。本地另有 `clean-3ba0ccd`、`probe-work` 两个分支，都已是
+`main` 的祖先，不是独立线。
+
+**接手时工作树不干净**：`local-drivers/ShengUfs/SmmuTakeover.h` 与
+`local-drivers/ShengUfs/LOCAL_CHANGES.md` 有未提交改动（refs 计数规则），未构建、未刷机。
+
+## 两个分支之间什么能拿、什么不能拿
+
+用户的要求：**公共模块可以从 `main` 基线拿，正在攻关的模块不可以。**
+
+### 不可以从 `main` 拿（攻关中）
+
+| 模块 | 为什么 |
+| --- | --- |
+| `local-drivers/ShengUfs/` 整个驱动 | `main` 里是 **SM8550 的 `UniXNU/ShengUfs@99d8bcd`**，只能加 `native-ufs-stream` 参数绕过硬编码的 `0x60`。底座错误，正是要换掉的东西。`ufs-alioth` 用 `FFT-infra/NativeUfs-alioth@355d174c`，两者 `NativeUfs.cpp` 差 1608 行，**不可合并** |
+| `SmmuTakeover.h` | `main` 是 SM8550 的 stream 接管逻辑，`ufs-alioth` 是 fork 的 242 行改动。SMMU 是当前卡点，任何一方的版本都不能当基线 |
+| `feeds.toml` 的 `ShengUfs` 段 | `main` 没有这一段（走 `components.toml` 的 pin）；`ufs-alioth` 指向 `NativeUfs-alioth@355d174c` |
+| `board.toml` 的 `native-ufs-stream2=0x4e0` | 抄自 alioth 的 `board.toml:474-475`，**bitra 上零实测**。先跑 `native-ufs-probe=7`（`NativeUfs::inspectSmmu`，只读）取基线 |
+| `scripts/prelink-storage-bindings.json` 的 `io_media_metaclass` | 为 fork 的 `IOMedia` cast 新测的地址，`main` 没有 |
+| `WholeUserdataDisk.h` / `WholeUserdataRoot.h` / `DpuWindow.h` / `NativeUfsBsdRoot*` | fork 独有，`main` 没有对应实现 |
+
+### 必须从 `main` 拿回来（不是攻关项）
+
+`dc2cdbf` 在切 fork 时**误删**了 4 个配置项。`main` 有，alioth 的官方 defconfig
+（`reference/UniXNU-alioth/configs/alioth_defconfig`）也有：
+
+```
+CONFIG_XNU_OWNER_BOOT_MANIFEST=y
+CONFIG_XNU_OWNER_ROOT_VOLUME_UUID="97A3EB1A-5218-4936-BC85-9574EC2C8CC9"
+CONFIG_XNU_OWNER_DATA_MOUNT=y
+CONFIG_XNU_OWNER_DATA_VOLUME_UUID="6DCCF70A-6FD6-403E-ACED-95313CD7CBB8"
+```
+
+alioth 还有 `CONFIG_XNU_NATIVE_RAM_BLOCK=y` 和 `CONFIG_XNU_VERIFIED_ROOT_PROBE=y`，我们两个都关着
+（前者要 storage ABI 绑定，后者见 `ALIOTH-PIVOT.md`）。**恢复这 4 项之前先确认它们与当前
+`native-ufs-root=1` 的 SHNGROOT 路线不冲突。**
+
+### 可以从 `main` 拿
+
+- `patches/xnu/`：`console-framebuffer.patch`、`offline-owner-boot-manifest.patch` 等。
+  例外：`owner-systemos-mount.patch` 在 `ufs-alioth` 里被改过（manifest UUID 从
+  配置项硬编码成 `04769D26-...`，panic 信息简化），不要回退成 `main` 版
+- ADT：`boot-manifest-hash`、`system-volume-auth-blob`、`mix-n-match-prevention-status`
+- `dts/bitra.dts`、UEFI 固件（`uefi-bitra-latest`）
+- `scripts/` 中与存储绑定无关的部分（`measure-io-media-metaclass.py` 除外，那是 `ufs-alioth` 新增）
 
 ## Goal
 
