@@ -22,9 +22,3 @@ CONFIG_XNU_CRYPTO_BOOTSTRAP="prelinked"
 # "pram" from the device tree instead and returns early when the node is absent, so no
 # unmapped address is touched.
 CONFIG_XNU_DT_PANIC_REGION=y
-# SoftwareAES binds IOAESAccelerator methods at addresses measured from the iPadOS 17.7.11
-# kernelcache; this board runs iOS 16.5 (20F66), where those addresses hold zeros. Measured
-# 2026-11-15: panic "Undefined kernel instruction, Instr=0" with pc =
-# IOAESAccelerator::IOAESAccelerator, and every bound address reads back as eight zero bytes.
-# Disabled to see how far the kernel gets on its own crypto path before the ABI is re-measured.
-CONFIG_XNU_NATIVE_AES=n
