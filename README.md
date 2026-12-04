@@ -6,6 +6,9 @@
 的 UniXNU 设备仓库。SoC 为高通 **SM8250-AC**（骁龙 870，4×Cortex-A77 + 4×Cortex-A55），
 目标系统 **iOS 16.5 (20F66)**（`iPhone10,3` / d22ap 还原镜像）。
 
+**分支状态**：`ufs-alioth` 的 UFS 替换实验已上机验证、无法启动，实验终止；本分支（`main`）
+是后续开发线。
+
 **当前进展一句话**：UEFI → DarwinBoot → 帧缓冲控制台 → prelink → UFS 根卷 → APFS 挂载 →
 AMFI → launchd 全部走通；launchd 进入用户态后，dyld 在共享缓存处停下
 （`shared_region_check_np` 返回 12），随后干净退出（`exit_status 0`），没有 panic。
@@ -40,7 +43,8 @@ AMFI → launchd 全部走通；launchd 进入用户态后，dyld 在共享缓�
   BuildManifest 16.5 / 20F66，Erase identity `d22ap` / ApChipID `0x8015` / ApBoardID `0x06`。
   三个成员的 sha256 与 UniXNU-apollo 的 `os-profiles/ios-16.5-20F66` pin 完全一致。
 - SoC 支持：`Pistachio-Project/UniXNU-sm8250-common@13f1d873`。
-- 固件：`uefi-bitra`（Mu-Silicium `v4.1-30` 的 bitra 平台包），FD 3 MiB @ `0x9FC00000`。
+- 固件：`mybear123/UEFI_Bitra_1`，Mu-Silicium `v4.1-30-g27c8ff61` 的导入快照加本板提交，
+  `UniXNUPkg` / `DarwinBootPkg` 收在仓库根；FD 3 MiB @ `0x9FC00000`。
 - 工具链：`/opt/unixnu-linux`（clang 24.0.0git）；EDK2 的 CLANGPDB 需要 LLVM 18 的
   `llvm-lib`，通过 `shims/llvm18` 前置到 PATH。
 
@@ -189,13 +193,15 @@ JOBS=4 ./unixnu bootimg -j 4 -D ~/unixnu-work/device/UniXNU-bitra \
 - `panic_screen` 关闭：panic 屏需要 `0xa2f` 字节 `__TEXT` 填充，只剩 `0xa00`
   （“the padding ends at 0xfffffff0073faff0”），生成器拒绝。
 - 本机没有可用串口，早期（控制台建立前）只能靠探针色带与 PSCI reset 时延判断进度。
-- 固件仓库当前是一个带完整 Mu-Silicium 历史的 fork（约 3.2 GB `.git`）。
-  更干净的板级仓库（独立历史、裁掉无关二进制、把 UniXNUPkg/DarwinBootPkg 收进仓库）
-  正在迁移到 `mybear123/UEFI_Bitra_1`；迁移完成后本节路径会改为该仓库。
+- 固件仓库已迁移到 `mybear123/UEFI_Bitra_1`（独立历史，只保留 bitra 的 `Binaries`，
+  `UniXNUPkg` / `DarwinBootPkg` 收进仓库）。用 `unixnu build firmware` 重建通过：
+  FD 3,145,728 字节，FV 内确认 `UniXNU`、`UniXNUDxe`、`UniXNURamDiskDxe`、`DarwinBoot`。
+  远端仍是 SHA-256 对象格式，而 Mu-Silicium 的子模块是 SHA-1，需要把远端重建为 SHA-1
+  才能推送本地历史。
 
 ### 下一步
 
-- 完成固件仓库迁移并用同一个 `unixnu build firmware` 重建、比对 FD 大小与模块表。
+- 把 `UEFI_Bitra_1` 远端重建为 SHA-1 后推送；本地树与重建结果已就绪。
 
 ### 证据
 
@@ -721,8 +727,9 @@ load_init_program: attempting to load /sbin/launchd
 
 ## 与 `ufs-alioth` 分支的关系
 
-- `ufs-alioth`（实验分支）：把 `ShengUfs` 换成同 SoC 的 `FFT-infra/NativeUfs-alioth@355d174c`，
-  攻击 SMMU stream 接管；两次启动的 SMMU 拒绝已定位并修复，第三次修复待上机。
+- `ufs-alioth`（已终止实验）：把 `ShengUfs` 换成同 SoC 的
+  `FFT-infra/NativeUfs-alioth@355d174c`；两次 SMMU 拒绝已定位并修复，但上机验证仍无法启动，
+  分支关闭，后续在本分支继续。
 - 本分支（`main`）：上游 SM8550 `ShengUfs` + `native-ufs-stream` 参数，存储链路已
   `device-verified`，停在 dyld 共享缓存。
 - 两分支共享固件、ADT、显示控制台、CPU/内存配置；**不可互换**的是
