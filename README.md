@@ -194,14 +194,13 @@ JOBS=4 ./unixnu bootimg -j 4 -D ~/unixnu-work/device/UniXNU-bitra \
   （“the padding ends at 0xfffffff0073faff0”），生成器拒绝。
 - 本机没有可用串口，早期（控制台建立前）只能靠探针色带与 PSCI reset 时延判断进度。
 - 固件仓库已迁移到 `mybear123/UEFI_Bitra_1`（独立历史，只保留 bitra 的 `Binaries`，
-  `UniXNUPkg` / `DarwinBootPkg` 收进仓库）。用 `unixnu build firmware` 重建通过：
+  `UniXNUPkg` / `DarwinBootPkg` 收进仓库），远端已推送：`main` = `0262545`，两条提交，
+  四个上游子模块以 gitlink 固定。用 `unixnu build firmware` 重建通过：
   FD 3,145,728 字节，FV 内确认 `UniXNU`、`UniXNUDxe`、`UniXNURamDiskDxe`、`DarwinBoot`。
-  远端仍是 SHA-256 对象格式，而 Mu-Silicium 的子模块是 SHA-1，需要把远端重建为 SHA-1
-  才能推送本地历史。
 
 ### 下一步
 
-- 把 `UEFI_Bitra_1` 远端重建为 SHA-1 后推送；本地树与重建结果已就绪。
+- 后续固件构建直接用 `--uefi ../UEFI_Bitra_1`；旧的 `uefi-bitra` fork 不再更新。
 
 ### 证据
 
