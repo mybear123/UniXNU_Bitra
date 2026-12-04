@@ -7,12 +7,11 @@
 目标系统 **iOS 16.5 (20F66)**（`iPhone10,3` / d22ap 还原镜像）。
 
 本分支是一次**存储驱动换底座**的实验：把 `main` 上的 SM8550 版 `ShengUfs` 换成同 SoC 的
-社区驱动 `FFT-infra/NativeUfs-alioth`，攻击 SMMU stream 接管。除存储外，其余各层与
-`main` 相同（`main` 已实测到 launchd 进入用户态，停在 dyld 共享缓存）。
+社区驱动 `FFT-infra/NativeUfs-alioth`，攻击 SMMU stream 接管。
 
-**当前进展一句话**：新驱动已编入并两次上机；两次 SMMU 拒绝都已定位到同一条规则
-（SMMUv2 的 FAULT S2CR 不携带 context bank 归属），改动分别在冲突检测和共享计数两处；
-第二次启动的 panic 已由第三处（共享计数）修复，**该修复尚未经过真机启动验证**。
+**结论：实验已上机验证，未能启动，分支到此终止。** 两次 SMMU 拒绝（冲突判定与共享计数）
+都已定位并修复，但系统仍进不去；后续开发回到 `main` 分支。以下保留完整记录，供对照与
+复用，不再作为活动分支推进。
 
 | 部分 | 状态 |
 | --- | --- |
@@ -364,25 +363,25 @@ panic: NATIVE_UFS dual stream reuse refused: UFS context is shared
 从未初始化：`cbar=0 cba2r=0 sctlr=0`。
 
 修改：只统计 `type == 1` 且 bank 字节匹配的条目，并把判定从 `!= 1` 改成 `> 1`
-（调用方自己的匹配就是待复用的那一个）。这处修复当前在工作树中，**尚未提交、尚未启动验证**。
+（调用方自己的匹配就是待复用的那一个）。这处修复已编入镜像并上机验证，**系统仍未能启动**；
+本分支到此终止，不再继续推进。
 
 ### 完成条件
 
 - 主控、时钟、链路与 SMMU 事实与板级清单一致；SCSI 容量、GPT 与已知块读正确；
 - OS/SystemOS 窗口不越出 userdata；配置的卷挂载且 launchd 启动。
+- **未达成**：上机验证未启动。
 
 ### 当前范围
 
-- `native-ufs-stream2=0x4e0` 是 alioth 的值，bitra 未测；可能在下一轮以另一种 SMMU 拒绝出现。
-- 第三处修复（共享计数）未上机；前两轮都在 `start` 阶段被拒绝，驱动器尚未跑过任何一次
-  块读。
-- 四个 owner 配置项缺失（见“配置/当前范围”），Data 卷与 boot-manifest 路线暂不可用。
+- **分支结论**：已上机验证，无法启动，实验终止。
+- `native-ufs-stream2=0x4e0` 是 alioth 的值，bitra 未独立测量。
+- 前两轮都在 `start` 阶段被 SMMU 拒绝，驱动器没有跑过块读；第三处修复没有改变最终结果。
+- 四个 owner 配置项缺失（见“配置/当前范围”），Data 卷与 boot-manifest 路线不可用。
 
 ### 下一步
 
-1. 先跑 `native-ufs-probe=7` 取 bitra 自己的 SMMU 基线，再决定 `stream2` 的值。
-2. 刷入第三处修复的图像，确认 `dual stream reuse` 消失并进入块读。
-3. 成功后恢复四个 owner 配置项，对齐 SystemOS 补丁的硬编码 manifest UUID。
+- 本分支不再推进。后续工作在 `main` 分支继续；本页保留为失败记录，避免重复同一路线。
 
 ### 证据
 
